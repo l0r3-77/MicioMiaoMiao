@@ -40,6 +40,7 @@ import {
   NEGATIVE_SPLIT_GRADIENT,
   NOTE_COLOR_LIST,
   NOTE_COLORS,
+  VALID_NOTE_COLORS,
   getValenceBackground,
   type ColorValence,
 } from '../utils/noteColors';
@@ -49,6 +50,7 @@ import {
   type EntryDimensionScores,
   type SensationDimensionKey,
 } from '../utils/sensationDimensions';
+import { computeDayTimeWeightedMap } from '../utils/timeWeighting';
 import { CHIBI_CAT_MASCOTS, getNekoForDate } from '../utils/nekoCatalog';
 import { CatIllustration } from './CatIllustration';
 import {
@@ -76,6 +78,127 @@ interface StatsPreferences {
 }
 
 const PREFS_STORAGE_KEY = 'agendavoce_stats_prefs_v2';
+const STATS_FILTERS_STORAGE_KEY = 'miciomiao_stats_filters_v1';
+
+const VALID_STATS_PERIODS: ReadonlyArray<StatsPeriod> = [
+  'single_day',
+  '7d',
+  '30d',
+  'month',
+  'all',
+  'custom',
+];
+const VALID_DAY_PERIODS: ReadonlyArray<DayPeriod | 'all'> = [
+  'all',
+  'mattina',
+  'pomeriggio',
+  'sera',
+  'notte',
+];
+const VALID_TONE_FILTERS: ReadonlyArray<SensationTone | 'all'> = [
+  'all',
+  'very_positive',
+  'positive',
+  'middle',
+  'mild_negative',
+  'negative',
+];
+const DEFAULT_ACTIVE_DIMENSIONS: Record<SensationDimensionKey, boolean> = {
+  umore: true,
+  energia_mentale: true,
+  energia_fisica: true,
+  stress: true,
+  ansia: true,
+};
+
+interface PersistedStatsFilters {
+  periodFilter: StatsPeriod;
+  singleDayDate: string;
+  customStartDate: string;
+  customEndDate: string;
+  selectedColors: NoteColor[];
+  dayPeriodFilter: DayPeriod | 'all';
+  keywordFilter: string;
+  sensationToneFilter: SensationTone | 'all';
+  activeDimensions: Record<SensationDimensionKey, boolean>;
+}
+
+function isValidIsoDate(val: unknown): val is string {
+  return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+function loadPersistedStatsFilters(todayISO: string): PersistedStatsFilters {
+  const defaults: PersistedStatsFilters = {
+    periodFilter: '30d',
+    singleDayDate: getAgendaDefaultDateISO(),
+    customStartDate: addDaysISO(todayISO, -13),
+    customEndDate: todayISO,
+    selectedColors: [],
+    dayPeriodFilter: 'all',
+    keywordFilter: '',
+    sensationToneFilter: 'all',
+    activeDimensions: { ...DEFAULT_ACTIVE_DIMENSIONS },
+  };
+  try {
+    const raw = localStorage.getItem(STATS_FILTERS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<PersistedStatsFilters>;
+    if (!parsed || typeof parsed !== 'object') return defaults;
+
+    const periodFilter: StatsPeriod = VALID_STATS_PERIODS.includes(parsed.periodFilter as StatsPeriod)
+      ? (parsed.periodFilter as StatsPeriod)
+      : defaults.periodFilter;
+    const singleDayDate = isValidIsoDate(parsed.singleDayDate)
+      ? parsed.singleDayDate
+      : defaults.singleDayDate;
+    const customStartDate = isValidIsoDate(parsed.customStartDate)
+      ? parsed.customStartDate
+      : defaults.customStartDate;
+    const customEndDate = isValidIsoDate(parsed.customEndDate)
+      ? parsed.customEndDate
+      : defaults.customEndDate;
+    const selectedColors = Array.isArray(parsed.selectedColors)
+      ? parsed.selectedColors.filter((c): c is NoteColor => VALID_NOTE_COLORS.includes(c as NoteColor))
+      : defaults.selectedColors;
+    const dayPeriodFilter = VALID_DAY_PERIODS.includes(parsed.dayPeriodFilter as DayPeriod | 'all')
+      ? (parsed.dayPeriodFilter as DayPeriod | 'all')
+      : defaults.dayPeriodFilter;
+    const keywordFilter =
+      typeof parsed.keywordFilter === 'string' ? parsed.keywordFilter : defaults.keywordFilter;
+    const sensationToneFilter = VALID_TONE_FILTERS.includes(
+      parsed.sensationToneFilter as SensationTone | 'all'
+    )
+      ? (parsed.sensationToneFilter as SensationTone | 'all')
+      : defaults.sensationToneFilter;
+    const rawDims = parsed.activeDimensions;
+    const activeDimensions: Record<SensationDimensionKey, boolean> =
+      rawDims && typeof rawDims === 'object'
+        ? {
+            umore: typeof rawDims.umore === 'boolean' ? rawDims.umore : true,
+            energia_mentale:
+              typeof rawDims.energia_mentale === 'boolean' ? rawDims.energia_mentale : true,
+            energia_fisica:
+              typeof rawDims.energia_fisica === 'boolean' ? rawDims.energia_fisica : true,
+            stress: typeof rawDims.stress === 'boolean' ? rawDims.stress : true,
+            ansia: typeof rawDims.ansia === 'boolean' ? rawDims.ansia : true,
+          }
+        : { ...DEFAULT_ACTIVE_DIMENSIONS };
+
+    return {
+      periodFilter,
+      singleDayDate,
+      customStartDate,
+      customEndDate,
+      selectedColors,
+      dayPeriodFilter,
+      keywordFilter,
+      sensationToneFilter,
+      activeDimensions,
+    };
+  } catch {
+    return defaults;
+  }
+}
 
 const DEFAULT_PREFS: StatsPreferences = {
   timelineChartType: 'line',
@@ -109,6 +232,7 @@ interface FlatEntry {
   extendedHourFloat: number;
   colorValence: ColorValence;
   colorScore: number;
+  timeWeight: number;
 }
 
 const VALENCE_TO_SCORE: Record<ColorValence, number> = {
@@ -291,14 +415,16 @@ function areDescriptionsVerySimilar(tokensA: string[], tokensB: string[]): boole
 function classifySensationTone(bullet: string, entryColor?: NoteColor): SensationTone {
   const lower = bullet.toLowerCase();
   if (
-    /esaurit|crollo|stress alt|ansia|rabbia|frustr|pesant|sovraccaric|nervos|pressione alt|trist|malissimo/.test(
+    /esaurit|crollo|stress alt|ansia|panico|angosc|compulsiv|ricontroll|troppi pensieri|non\s+(?:mi\s+)?riesc\w*\s+(?:a\s+|più\s+a\s+|piu\s+a\s+)?pensar|rimugin|rabbia|frustr|pesant|sovraccaric|nervos|pressione alt|trist|malissimo/.test(
       lower
     )
   ) {
     return entryColor === 'light_red' ? 'mild_negative' : 'negative';
   }
   if (
-    /stanc|lieve|legger|pausa|riposo|scaric|teso|tesa|difficil|basso|bassa|\bmale\b/.test(lower)
+    /stanc|lieve|legger|pausa|riposo|scaric|teso|tesa|inquiet|preoccup|difficil|basso|bassa|\bmale\b/.test(
+      lower
+    )
   ) {
     return entryColor === 'red' || entryColor === 'anthracite' ? 'negative' : 'mild_negative';
   }
@@ -328,6 +454,7 @@ interface UnifiedSensationCluster {
   fullText: string;
   tokens: string[];
   count: number;
+  weightSum: number;
   scoreSum: number;
   avgScore: number;
   tone: SensationTone;
@@ -335,17 +462,18 @@ interface UnifiedSensationCluster {
 }
 
 function buildUnifiedSensationClusters(
-  items: Array<{ rawText: string; area: string; body: string; tone: SensationTone }>
+  items: Array<{ rawText: string; area: string; body: string; tone: SensationTone; weight?: number }>
 ): UnifiedSensationCluster[] {
   const clusters: UnifiedSensationCluster[] = [];
 
   for (const item of items) {
     const score = VALENCE_TO_SCORE[item.tone];
+    const w = item.weight ?? 1;
     const tokens = tokenizeForSimilarity(item.body);
 
     const match = clusters.find((c) => {
       if (c.area !== item.area) return false;
-      const avg = c.scoreSum / c.count;
+      const avg = c.scoreSum / (c.weightSum || c.count || 1);
       // Avoid merging opposite polarities (e.g. +2 vs -2)
       if (Math.abs(avg - score) > 1.2) return false;
       return areDescriptionsVerySimilar(c.tokens, tokens);
@@ -353,8 +481,9 @@ function buildUnifiedSensationClusters(
 
     if (match) {
       match.count += 1;
-      match.scoreSum += score;
-      match.avgScore = match.scoreSum / match.count;
+      match.weightSum += w;
+      match.scoreSum += score * w;
+      match.avgScore = match.scoreSum / (match.weightSum || match.count);
       match.tone = scoreToValence(match.avgScore);
       match.variants.set(item.body, (match.variants.get(item.body) || 0) + 1);
     } else {
@@ -366,7 +495,8 @@ function buildUnifiedSensationClusters(
         fullText: item.rawText,
         tokens,
         count: 1,
-        scoreSum: score,
+        weightSum: w,
+        scoreSum: score * w,
         avgScore: score,
         tone: item.tone,
         variants,
@@ -383,7 +513,7 @@ function buildUnifiedSensationClusters(
     const bestBody = sortedVariants[0]?.[0] || c.displayText;
     c.displayText = bestBody;
     c.fullText = c.area === 'Sensazione' ? bestBody : `${c.area}: ${bestBody}`;
-    c.avgScore = c.scoreSum / c.count;
+    c.avgScore = c.scoreSum / (c.weightSum || c.count || 1);
     c.tone = scoreToValence(c.avgScore);
   }
 
@@ -400,25 +530,26 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
 }) => {
   const todayISO = toISODate(new Date());
 
+  const [initialFilters] = useState<PersistedStatsFilters>(() => loadPersistedStatsFilters(todayISO));
   const [prefs, setPrefs] = useState<StatsPreferences>(loadPreferences);
-  const [periodFilter, setPeriodFilter] = useState<StatsPeriod>('30d');
-  const [singleDayDate, setSingleDayDate] = useState<string>(() => getAgendaDefaultDateISO());
-  const [customStartDate, setCustomStartDate] = useState<string>(() => addDaysISO(todayISO, -13));
-  const [customEndDate, setCustomEndDate] = useState<string>(() => todayISO);
+  const [periodFilter, setPeriodFilter] = useState<StatsPeriod>(initialFilters.periodFilter);
+  const [singleDayDate, setSingleDayDate] = useState<string>(initialFilters.singleDayDate);
+  const [customStartDate, setCustomStartDate] = useState<string>(initialFilters.customStartDate);
+  const [customEndDate, setCustomEndDate] = useState<string>(initialFilters.customEndDate);
 
-  const [selectedColors, setSelectedColors] = useState<NoteColor[]>([]);
-  const [dayPeriodFilter, setDayPeriodFilter] = useState<DayPeriod | 'all'>('all');
-  const [keywordFilter, setKeywordFilter] = useState('');
-  const [sensationToneFilter, setSensationToneFilter] = useState<SensationTone | 'all'>('all');
+  const [selectedColors, setSelectedColors] = useState<NoteColor[]>(initialFilters.selectedColors);
+  const [dayPeriodFilter, setDayPeriodFilter] = useState<DayPeriod | 'all'>(
+    initialFilters.dayPeriodFilter
+  );
+  const [keywordFilter, setKeywordFilter] = useState(initialFilters.keywordFilter);
+  const [sensationToneFilter, setSensationToneFilter] = useState<SensationTone | 'all'>(
+    initialFilters.sensationToneFilter
+  );
   const [selectedTimelineKey, setSelectedTimelineKey] = useState<string | null>(null);
   const [exportingState, setExportingState] = useState<string | null>(null);
-  const [activeDimensions, setActiveDimensions] = useState<Record<SensationDimensionKey, boolean>>({
-    umore: true,
-    energia_mentale: true,
-    energia_fisica: true,
-    stress: true,
-    ansia: true,
-  });
+  const [activeDimensions, setActiveDimensions] = useState<Record<SensationDimensionKey, boolean>>(
+    initialFilters.activeDimensions
+  );
 
   const timelineChartRef = useRef<HTMLDivElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
@@ -436,6 +567,35 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       // ignore storage errors
     }
   }, [prefs]);
+
+  useEffect(() => {
+    try {
+      const payload: PersistedStatsFilters = {
+        periodFilter,
+        singleDayDate,
+        customStartDate,
+        customEndDate,
+        selectedColors,
+        dayPeriodFilter,
+        keywordFilter,
+        sensationToneFilter,
+        activeDimensions,
+      };
+      localStorage.setItem(STATS_FILTERS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    periodFilter,
+    singleDayDate,
+    customStartDate,
+    customEndDate,
+    selectedColors,
+    dayPeriodFilter,
+    keywordFilter,
+    sensationToneFilter,
+    activeDimensions,
+  ]);
 
   const updatePref = <K extends keyof StatsPreferences>(key: K, value: StatsPreferences[K]) => {
     setPrefs((prev) => ({ ...prev, [key]: value }));
@@ -521,6 +681,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
 
     for (const dn of dailyNotes) {
       if (dn.date < dateRange.start || dn.date > dateRange.end) continue;
+      const dayWeights = computeDayTimeWeightedMap(dn.entries);
       for (const entry of dn.entries) {
         const safeColor: NoteColor = entry.color in NOTE_COLORS ? entry.color : 'amber';
         if (selectedColors.length > 0 && !selectedColors.includes(safeColor)) continue;
@@ -551,6 +712,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           extendedHourFloat: getExtendedDayHourFloat(entry.time || '09:00'),
           colorValence: meta.valence,
           colorScore: meta.valenceScore,
+          timeWeight: dayWeights.get(entry.id) ?? 1,
         });
       }
     }
@@ -566,6 +728,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     const result: FlatEntry[] = [];
 
     for (const dn of dailyNotes) {
+      const dayWeights = computeDayTimeWeightedMap(dn.entries);
       for (const entry of dn.entries) {
         const safeColor: NoteColor = entry.color in NOTE_COLORS ? entry.color : 'amber';
         if (selectedColors.length > 0 && !selectedColors.includes(safeColor)) continue;
@@ -596,6 +759,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           extendedHourFloat: getExtendedDayHourFloat(entry.time || '09:00'),
           colorValence: meta.valence,
           colorScore: meta.valenceScore,
+          timeWeight: dayWeights.get(entry.id) ?? 1,
         });
       }
     }
@@ -609,7 +773,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     return new Set(flatEntries.map((item) => item.date)).size;
   }, [flatEntries]);
 
-  // Color distribution across the 6 colors (still tracked for topColor & export)
+  // Color distribution weighted by frequency & within-day time intervals
   const colorStats = useMemo(() => {
     const counts: Record<NoteColor, number> = {
       celeste: 0,
@@ -619,20 +783,32 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       red: 0,
       anthracite: 0,
     };
+    const weights: Record<NoteColor, number> = {
+      celeste: 0,
+      sky: 0,
+      amber: 0,
+      light_red: 0,
+      red: 0,
+      anthracite: 0,
+    };
+    let totalWeight = 0;
     for (const item of flatEntries) {
       counts[item.entry.color]++;
+      weights[item.entry.color] += item.timeWeight;
+      totalWeight += item.timeWeight;
     }
-    const total = flatEntries.length || 1;
+    const safeTotal = totalWeight || 1;
     return NOTE_COLOR_LIST.map((col) => ({
       meta: col,
       count: counts[col.key],
-      pct: Math.round((counts[col.key] / total) * 100),
-    })).sort((a, b) => b.count - a.count);
+      weight: weights[col.key],
+      pct: Math.round((weights[col.key] / safeTotal) * 100),
+    })).sort((a, b) => b.weight - a.weight || b.count - a.count);
   }, [flatEntries]);
 
   const usedColorStats = useMemo(() => colorStats.filter((c) => c.count > 0), [colorStats]);
 
-  // Exact valence breakdown: +2 Contento | +1 Abbastanza bene | 0 Normale | -1 Male | -2 Malissimo
+  // Exact valence breakdown weighted by within-day time duration & frequency
   const colorValenceStats = useMemo(() => {
     const counts: Record<ColorValence, number> = {
       very_positive: 0,
@@ -641,10 +817,20 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       mild_negative: 0,
       negative: 0,
     };
+    const weights: Record<ColorValence, number> = {
+      very_positive: 0,
+      positive: 0,
+      middle: 0,
+      mild_negative: 0,
+      negative: 0,
+    };
+    let totalWeight = 0;
     for (const item of flatEntries) {
       counts[item.colorValence]++;
+      weights[item.colorValence] += item.timeWeight;
+      totalWeight += item.timeWeight;
     }
-    const total = flatEntries.length || 1;
+    const safeTotal = totalWeight || 1;
     const order: ColorValence[] = [
       'very_positive',
       'positive',
@@ -656,25 +842,40 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       valence: val,
       meta: COLOR_VALENCE_META[val],
       count: counts[val],
-      pct: Math.round((counts[val] / total) * 100),
+      weight: weights[val],
+      totalWeight: safeTotal,
+      pct: Math.round((weights[val] / safeTotal) * 100),
     }));
   }, [flatEntries]);
 
   const avgValenceScore = useMemo(() => {
     if (flatEntries.length === 0) return null;
-    const sum = flatEntries.reduce((acc, e) => acc + e.colorScore, 0);
-    return sum / flatEntries.length;
+    let totalWeight = 0;
+    let weightedSum = 0;
+    for (const e of flatEntries) {
+      weightedSum += e.colorScore * e.timeWeight;
+      totalWeight += e.timeWeight;
+    }
+    return totalWeight > 0 ? weightedSum / totalWeight : null;
   }, [flatEntries]);
 
   const topColor = useMemo(() => {
     return usedColorStats[0] || null;
   }, [usedColorStats]);
 
-  // Time-of-day stats with area score bars instead of exact synthesized phrases
+  // Time-of-day stats weighted by within-day duration & frequency
   const dayPeriodStats = useMemo(() => {
     const periods: DayPeriod[] = ['mattina', 'pomeriggio', 'sera', 'notte'];
+    const totalFlatWeight = flatEntries.reduce((acc, f) => acc + f.timeWeight, 0) || 1;
     return periods.map((p) => {
       const items = flatEntries.filter((f) => f.period === p);
+      const valenceWeights: Record<ColorValence, number> = {
+        very_positive: 0,
+        positive: 0,
+        middle: 0,
+        mild_negative: 0,
+        negative: 0,
+      };
       const valenceCounts: Record<ColorValence, number> = {
         very_positive: 0,
         positive: 0,
@@ -682,35 +883,52 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
         mild_negative: 0,
         negative: 0,
       };
+      let weightSum = 0;
       let redCount = 0;
       let anthraciteCount = 0;
-      const areaStatsMap = new Map<string, { count: number; scoreSum: number }>();
+      let redWeight = 0;
+      let anthraciteWeight = 0;
+      const areaStatsMap = new Map<string, { count: number; weightSum: number; scoreSum: number }>();
 
       for (const item of items) {
+        const w = item.timeWeight;
+        weightSum += w;
         valenceCounts[item.colorValence]++;
-        if (item.entry.color === 'red') redCount++;
-        else if (item.entry.color === 'anthracite') anthraciteCount++;
+        valenceWeights[item.colorValence] += w;
+        if (item.entry.color === 'red') {
+          redCount++;
+          redWeight += w;
+        } else if (item.entry.color === 'anthracite') {
+          anthraciteCount++;
+          anthraciteWeight += w;
+        }
         for (const b of item.entry.bullets) {
           const clean = normalizeBulletText(b);
           if (!clean) continue;
           const { area } = splitSensationAreaAndBody(clean);
           const tone = classifySensationTone(clean, item.entry.color);
           const score = VALENCE_TO_SCORE[tone];
-          const prev = areaStatsMap.get(area) || { count: 0, scoreSum: 0 };
+          const prev = areaStatsMap.get(area) || { count: 0, weightSum: 0, scoreSum: 0 };
           prev.count += 1;
-          prev.scoreSum += score;
+          prev.weightSum += w;
+          prev.scoreSum += score * w;
           areaStatsMap.set(area, prev);
         }
       }
 
       const topAreas = Array.from(areaStatsMap.entries())
         .sort((a, b) => {
+          if (Math.abs(b[1].weightSum - a[1].weightSum) > 0.05) {
+            return b[1].weightSum - a[1].weightSum;
+          }
           if (b[1].count !== a[1].count) return b[1].count - a[1].count;
-          return b[1].scoreSum / b[1].count - a[1].scoreSum / a[1].count;
+          return (
+            b[1].scoreSum / (b[1].weightSum || 1) - a[1].scoreSum / (a[1].weightSum || 1)
+          );
         })
         .slice(0, 4)
         .map(([area, st]) => {
-          const avgScore = st.scoreSum / st.count;
+          const avgScore = st.scoreSum / (st.weightSum || st.count || 1);
           const valence = scoreToValence(avgScore);
           return {
             area,
@@ -726,17 +944,21 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
         period: p,
         meta: DAY_PERIOD_LABELS[p],
         count: items.length,
-        pct: flatEntries.length ? Math.round((items.length / flatEntries.length) * 100) : 0,
+        weightSum,
+        pct: flatEntries.length ? Math.round((weightSum / totalFlatWeight) * 100) : 0,
         valenceCounts,
+        valenceWeights,
         redCount,
         anthraciteCount,
+        redWeight,
+        anthraciteWeight,
         topAreas,
       };
     });
   }, [flatEntries]);
 
   const busiestPeriod = useMemo(() => {
-    return [...dayPeriodStats].sort((a, b) => b.count - a.count)[0];
+    return [...dayPeriodStats].sort((a, b) => b.weightSum - a.weightSum || b.count - a.count)[0];
   }, [dayPeriodStats]);
 
   const hourlyCounts = useMemo(() => {
@@ -746,21 +968,22 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       hour,
       count: 0,
       dominantColor: 'amber' as NoteColor,
-      colorMap: {} as Partial<Record<NoteColor, number>>,
+      colorWeightMap: {} as Partial<Record<NoteColor, number>>,
     }));
     const slotByHour = new Map(hours.map((s) => [s.hour, s]));
     for (const item of flatEntries) {
       const slot = slotByHour.get(item.hour);
       if (!slot) continue;
       slot.count++;
-      slot.colorMap[item.entry.color] = (slot.colorMap[item.entry.color] || 0) + 1;
+      slot.colorWeightMap[item.entry.color] =
+        (slot.colorWeightMap[item.entry.color] || 0) + item.timeWeight;
     }
     for (const slot of hours) {
       let bestColor: NoteColor = 'amber';
-      let bestCount = -1;
-      for (const [k, v] of Object.entries(slot.colorMap)) {
-        if ((v || 0) > bestCount) {
-          bestCount = v || 0;
+      let bestWeight = -1;
+      for (const [k, v] of Object.entries(slot.colorWeightMap)) {
+        if ((v || 0) > bestWeight) {
+          bestWeight = v || 0;
           bestColor = k as NoteColor;
         }
       }
@@ -773,7 +996,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     return Math.max(1, ...hourlyCounts.map((h) => h.count));
   }, [hourlyCounts]);
 
-  // Daily timeline buckets (for multi-day views & exports)
+  // Daily timeline buckets (for multi-day views & exports) with within-day time-and-frequency weighted daily averages
   const timelineBuckets = useMemo(() => {
     if (flatEntries.length === 0) return [];
     const byDate = new Map<string, FlatEntry[]>();
@@ -797,16 +1020,32 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     return Array.from(byDate.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([date, items]) => {
-        const veryPosCount = items.filter((i) => i.colorValence === 'very_positive').length;
-        const posCount = items.filter((i) => i.colorValence === 'positive').length;
-        const midCount = items.filter((i) => i.colorValence === 'middle').length;
-        const mildNegCount = items.filter((i) => i.colorValence === 'mild_negative').length;
-        const redCount = items.filter((i) => i.entry.color === 'red').length;
-        const anthraciteCount = items.filter((i) => i.entry.color === 'anthracite').length;
+        const veryPosItems = items.filter((i) => i.colorValence === 'very_positive');
+        const posItems = items.filter((i) => i.colorValence === 'positive');
+        const midItems = items.filter((i) => i.colorValence === 'middle');
+        const mildNegItems = items.filter((i) => i.colorValence === 'mild_negative');
+        const redItems = items.filter((i) => i.entry.color === 'red');
+        const anthraciteItems = items.filter((i) => i.entry.color === 'anthracite');
+
+        const veryPosCount = veryPosItems.length;
+        const posCount = posItems.length;
+        const midCount = midItems.length;
+        const mildNegCount = mildNegItems.length;
+        const redCount = redItems.length;
+        const anthraciteCount = anthraciteItems.length;
         const negCount = redCount + anthraciteCount;
 
-        const scoreSum = items.reduce((acc, i) => acc + i.colorScore, 0);
-        const avgScore = items.length > 0 ? scoreSum / items.length : null;
+        const sumWeight = (list: FlatEntry[]) => list.reduce((acc, i) => acc + i.timeWeight, 0);
+        const veryPosWeight = sumWeight(veryPosItems);
+        const posWeight = sumWeight(posItems);
+        const midWeight = sumWeight(midItems);
+        const mildNegWeight = sumWeight(mildNegItems);
+        const redWeight = sumWeight(redItems);
+        const anthraciteWeight = sumWeight(anthraciteItems);
+
+        const totalWeight = items.reduce((acc, i) => acc + i.timeWeight, 0);
+        const weightedScoreSum = items.reduce((acc, i) => acc + i.colorScore * i.timeWeight, 0);
+        const avgScore = totalWeight > 0 ? weightedScoreSum / totalWeight : null;
 
         const topBullet = items
           .flatMap((i) => i.entry.bullets)
@@ -830,6 +1069,12 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           redCount,
           anthraciteCount,
           negCount,
+          veryPosWeight,
+          posWeight,
+          midWeight,
+          mildNegWeight,
+          redWeight,
+          anthraciteWeight,
           avgScore,
           topBullet: topBullet || null,
         };
@@ -851,15 +1096,32 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       .map(([timeStr, items]) => {
         const first = items[0];
         const hourFloat = first.extendedHourFloat;
-        const veryPosCount = items.filter((i) => i.colorValence === 'very_positive').length;
-        const posCount = items.filter((i) => i.colorValence === 'positive').length;
-        const midCount = items.filter((i) => i.colorValence === 'middle').length;
-        const mildNegCount = items.filter((i) => i.colorValence === 'mild_negative').length;
-        const redCount = items.filter((i) => i.entry.color === 'red').length;
-        const anthraciteCount = items.filter((i) => i.entry.color === 'anthracite').length;
+        const veryPosItems = items.filter((i) => i.colorValence === 'very_positive');
+        const posItems = items.filter((i) => i.colorValence === 'positive');
+        const midItems = items.filter((i) => i.colorValence === 'middle');
+        const mildNegItems = items.filter((i) => i.colorValence === 'mild_negative');
+        const redItems = items.filter((i) => i.entry.color === 'red');
+        const anthraciteItems = items.filter((i) => i.entry.color === 'anthracite');
+
+        const veryPosCount = veryPosItems.length;
+        const posCount = posItems.length;
+        const midCount = midItems.length;
+        const mildNegCount = mildNegItems.length;
+        const redCount = redItems.length;
+        const anthraciteCount = anthraciteItems.length;
         const negCount = redCount + anthraciteCount;
-        const scoreSum = items.reduce((acc, i) => acc + i.colorScore, 0);
-        const avgScore = scoreSum / items.length;
+
+        const sumWeight = (list: FlatEntry[]) => list.reduce((acc, i) => acc + i.timeWeight, 0);
+        const veryPosWeight = sumWeight(veryPosItems);
+        const posWeight = sumWeight(posItems);
+        const midWeight = sumWeight(midItems);
+        const mildNegWeight = sumWeight(mildNegItems);
+        const redWeight = sumWeight(redItems);
+        const anthraciteWeight = sumWeight(anthraciteItems);
+
+        const totalWeight = items.reduce((acc, i) => acc + i.timeWeight, 0);
+        const weightedScoreSum = items.reduce((acc, i) => acc + i.colorScore * i.timeWeight, 0);
+        const avgScore = totalWeight > 0 ? weightedScoreSum / totalWeight : first.colorScore;
         const topBullet = items
           .flatMap((i) => i.entry.bullets)
           .map(normalizeBulletText)
@@ -878,6 +1140,12 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           redCount,
           anthraciteCount,
           negCount,
+          veryPosWeight,
+          posWeight,
+          midWeight,
+          mildNegWeight,
+          redWeight,
+          anthraciteWeight,
           avgScore,
           topBullet: topBullet || null,
         };
@@ -1101,12 +1369,12 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
   }, [nonDateFilteredEntries]);
 
   const fiveDimensionsSummary = useMemo(() => {
-    const sums: Record<SensationDimensionKey, { sum: number; count: number }> = {
-      umore: { sum: 0, count: 0 },
-      energia_mentale: { sum: 0, count: 0 },
-      energia_fisica: { sum: 0, count: 0 },
-      stress: { sum: 0, count: 0 },
-      ansia: { sum: 0, count: 0 },
+    const sums: Record<SensationDimensionKey, { sum: number; weightTotal: number; count: number }> = {
+      umore: { sum: 0, weightTotal: 0, count: 0 },
+      energia_mentale: { sum: 0, weightTotal: 0, count: 0 },
+      energia_fisica: { sum: 0, weightTotal: 0, count: 0 },
+      stress: { sum: 0, weightTotal: 0, count: 0 },
+      ansia: { sum: 0, weightTotal: 0, count: 0 },
     };
     for (const item of flatEntries) {
       const scores = dimensionScoresByEntryId.get(item.entry.id);
@@ -1114,7 +1382,8 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       for (const dim of SENSATION_DIMENSIONS) {
         const val = scores[dim.key];
         if (typeof val === 'number') {
-          sums[dim.key].sum += val;
+          sums[dim.key].sum += val * item.timeWeight;
+          sums[dim.key].weightTotal += item.timeWeight;
           sums[dim.key].count += 1;
         }
       }
@@ -1124,7 +1393,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       return {
         ...dim,
         count: st.count,
-        avgScore: st.count > 0 ? st.sum / st.count : null,
+        avgScore: st.weightTotal > 0 ? st.sum / st.weightTotal : null,
       };
     });
   }, [flatEntries, dimensionScoresByEntryId]);
@@ -1194,19 +1463,25 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
         const pts: DimPoint[] = [];
 
         for (const slot of chronologicalSlots) {
-          const vals: number[] = [];
+          let weightedSum = 0;
+          let weightTotal = 0;
+          let count = 0;
           for (const item of slot.items) {
             const v = dimensionScoresByEntryId.get(item.entry.id)?.[dimKey];
-            if (typeof v === 'number') vals.push(v);
+            if (typeof v === 'number') {
+              weightedSum += v * item.timeWeight;
+              weightTotal += item.timeWeight;
+              count += 1;
+            }
           }
-          if (vals.length === 0) continue;
-          const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+          if (count === 0 || weightTotal <= 0) continue;
+          const avg = weightedSum / weightTotal;
           const x = plotPadX + ((Math.max(5, Math.min(29, slot.hourFloat)) - 5) / 24) * usableW;
           pts.push({
             x,
             y: scoreToY(avg),
             score: avg,
-            count: vals.length,
+            count,
             label: slot.label,
           });
         }
@@ -1328,19 +1603,25 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       timelineBuckets.forEach((bucket, idx) => {
         const dayItems = byDate.get(bucket.date) || [];
         if (dayItems.length === 0) return;
-        const vals: number[] = [];
+        let weightedSum = 0;
+        let weightTotal = 0;
+        let count = 0;
         for (const item of dayItems) {
           const v = dimensionScoresByEntryId.get(item.entry.id)?.[dimKey];
-          if (typeof v === 'number') vals.push(v);
+          if (typeof v === 'number') {
+            weightedSum += v * item.timeWeight;
+            weightTotal += item.timeWeight;
+            count += 1;
+          }
         }
-        if (vals.length === 0) return;
-        const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+        if (count === 0 || weightTotal <= 0) return;
+        const avg = weightedSum / weightTotal;
         const x = totalDays === 1 ? plotPadX + usableW / 2 : plotPadX + (idx / denom) * usableW;
         pts.push({
           x,
           y: scoreToY(avg),
           score: avg,
-          count: vals.length,
+          count,
           label: bucket.shortLabel,
         });
       });
@@ -1458,7 +1739,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     fiveDimensionsGeometry.hasAnyPoint,
   ]);
 
-  // Sensations analytics: unified similar phrases, grouped by area, ordered +2 to -2 vertically
+  // Sensations analytics: unified similar phrases, grouped by area, weighted by time/frequency, ordered +2 to -2 vertically
   const sensationAnalytics = useMemo(() => {
     const rawItems: Array<{
       rawText: string;
@@ -1466,6 +1747,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       body: string;
       tone: SensationTone;
       color: NoteColor;
+      weight: number;
     }> = [];
 
     let veryPositiveCount = 0;
@@ -1474,21 +1756,42 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     let mildNegativeCount = 0;
     let negativeCount = 0;
 
+    let veryPositiveWeight = 0;
+    let positiveWeight = 0;
+    let middleWeight = 0;
+    let mildNegativeWeight = 0;
+    let negativeWeight = 0;
+
     for (const item of flatEntries) {
+      const w = item.timeWeight;
       for (const rawBullet of item.entry.bullets) {
         const clean = normalizeBulletText(rawBullet);
         if (!clean) continue;
         const tone = classifySensationTone(clean, item.entry.color);
-        if (tone === 'very_positive') veryPositiveCount++;
-        else if (tone === 'positive') positiveCount++;
-        else if (tone === 'middle') middleCount++;
-        else if (tone === 'mild_negative') mildNegativeCount++;
-        else negativeCount++;
+        if (tone === 'very_positive') {
+          veryPositiveCount++;
+          veryPositiveWeight += w;
+        } else if (tone === 'positive') {
+          positiveCount++;
+          positiveWeight += w;
+        } else if (tone === 'middle') {
+          middleCount++;
+          middleWeight += w;
+        } else if (tone === 'mild_negative') {
+          mildNegativeCount++;
+          mildNegativeWeight += w;
+        } else {
+          negativeCount++;
+          negativeWeight += w;
+        }
 
         const { area, body } = splitSensationAreaAndBody(clean);
-        rawItems.push({ rawText: clean, area, body, tone, color: item.entry.color });
+        rawItems.push({ rawText: clean, area, body, tone, color: item.entry.color, weight: w });
       }
     }
+
+    const totalWeight =
+      veryPositiveWeight + positiveWeight + middleWeight + mildNegativeWeight + negativeWeight;
 
     const filteredItems =
       sensationToneFilter === 'all'
@@ -1512,11 +1815,12 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           const scoreDiff = VALENCE_TO_SCORE[b.tone] - VALENCE_TO_SCORE[a.tone];
           if (scoreDiff !== 0) return scoreDiff;
           if (Math.abs(b.avgScore - a.avgScore) > 0.05) return b.avgScore - a.avgScore;
-          return b.count - a.count;
+          return b.weightSum - a.weightSum || b.count - a.count;
         });
         const totalAreaCount = sortedItems.reduce((acc, c) => acc + c.count, 0);
+        const areaWeightSum = sortedItems.reduce((acc, c) => acc + c.weightSum, 0);
         const areaScoreSum = sortedItems.reduce((acc, c) => acc + c.scoreSum, 0);
-        const areaAvgScore = totalAreaCount > 0 ? areaScoreSum / totalAreaCount : 0;
+        const areaAvgScore = areaWeightSum > 0 ? areaScoreSum / areaWeightSum : 0;
         const maxAreaCount = Math.max(1, ...sortedItems.map((c) => c.count));
         return {
           area,
@@ -1545,6 +1849,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
         if (colorItems.length === 0) return null;
         const clustered = buildUnifiedSensationClusters(colorItems)
           .sort((a, b) => {
+            if (Math.abs(b.weightSum - a.weightSum) > 0.05) return b.weightSum - a.weightSum;
             if (b.count !== a.count) return b.count - a.count;
             return b.avgScore - a.avgScore;
           })
@@ -1556,12 +1861,18 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
 
     return {
       totalBullets: rawItems.length,
+      totalWeight,
       filteredTotalBullets: filteredItems.length,
       veryPositiveCount,
       positiveCount,
       middleCount,
       mildNegativeCount,
       negativeCount,
+      veryPositiveWeight,
+      positiveWeight,
+      middleWeight,
+      mildNegativeWeight,
+      negativeWeight,
       areaGroups,
       flatExportPhrases,
       colorCorrelations,
@@ -1679,16 +1990,19 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     dayPeriodFilter !== 'all' ||
     keywordFilter.trim() !== '' ||
     sensationToneFilter !== 'all' ||
-    periodFilter === 'custom' ||
-    periodFilter === 'single_day';
+    periodFilter !== '30d';
 
   const resetAllFilters = () => {
     setPeriodFilter('30d');
+    setSingleDayDate(getAgendaDefaultDateISO());
+    setCustomStartDate(addDaysISO(todayISO, -13));
+    setCustomEndDate(todayISO);
     setSelectedColors([]);
     setDayPeriodFilter('all');
     setKeywordFilter('');
     setSensationToneFilter('all');
     setSelectedTimelineKey(null);
+    setActiveDimensions({ ...DEFAULT_ACTIVE_DIMENSIONS });
   };
 
   const statsNeko = CHIBI_CAT_MASCOTS.stats;
@@ -2155,20 +2469,26 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                             >
                               {bucket.anthraciteCount > 0 && (
                                 <div
-                                  style={{ flexGrow: bucket.anthraciteCount, backgroundColor: '#3F3F46' }}
+                                  style={{
+                                    flexGrow: bucket.anthraciteWeight || bucket.anthraciteCount,
+                                    backgroundColor: '#3F3F46',
+                                  }}
                                   title={`Malissimo (-2 · Antracita): ${bucket.anthraciteCount}`}
                                 />
                               )}
                               {bucket.redCount > 0 && (
                                 <div
-                                  style={{ flexGrow: bucket.redCount, backgroundColor: '#EF4444' }}
+                                  style={{
+                                    flexGrow: bucket.redWeight || bucket.redCount,
+                                    backgroundColor: '#EF4444',
+                                  }}
                                   title={`Malissimo (-2 · Rosso): ${bucket.redCount}`}
                                 />
                               )}
                               {bucket.mildNegCount > 0 && (
                                 <div
                                   style={{
-                                    flexGrow: bucket.mildNegCount,
+                                    flexGrow: bucket.mildNegWeight || bucket.mildNegCount,
                                     backgroundColor: '#FCA5A5',
                                   }}
                                   title={`Male (-1 · Rosso chiaro): ${bucket.mildNegCount}`}
@@ -2176,19 +2496,28 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                               )}
                               {bucket.midCount > 0 && (
                                 <div
-                                  style={{ flexGrow: bucket.midCount, backgroundColor: '#F59E0B' }}
+                                  style={{
+                                    flexGrow: bucket.midWeight || bucket.midCount,
+                                    backgroundColor: '#F59E0B',
+                                  }}
                                   title={`Normale (0 · Ambra): ${bucket.midCount}`}
                                 />
                               )}
                               {bucket.posCount > 0 && (
                                 <div
-                                  style={{ flexGrow: bucket.posCount, backgroundColor: '#7DD3FC' }}
+                                  style={{
+                                    flexGrow: bucket.posWeight || bucket.posCount,
+                                    backgroundColor: '#7DD3FC',
+                                  }}
                                   title={`Abbastanza bene (+1 · Celeste chiaro): ${bucket.posCount}`}
                                 />
                               )}
                               {bucket.veryPosCount > 0 && (
                                 <div
-                                  style={{ flexGrow: bucket.veryPosCount, backgroundColor: '#0EA5E9' }}
+                                  style={{
+                                    flexGrow: bucket.veryPosWeight || bucket.veryPosCount,
+                                    backgroundColor: '#0EA5E9',
+                                  }}
                                   title={`Contento (+2 · Celeste): ${bucket.veryPosCount}`}
                                 />
                               )}
@@ -2311,7 +2640,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     }`}
                   >
                     <span
-                      className="h-2.5 w-2.5 rounded-full shrink-0"
+                      className="h-2.5 w-2.5 rounded-full shrink-0 ring-1 ring-black/20 dark:ring-white/25"
                       style={{
                         backgroundColor: isActive ? dim.color : 'transparent',
                         border: `2px solid ${dim.color}`,
@@ -2467,8 +2796,8 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                                 <polyline
                                   fill="none"
                                   stroke={s.meta.color}
-                                  strokeWidth="2.2"
-                                  strokeOpacity="0.9"
+                                  strokeWidth="2.8"
+                                  strokeOpacity="0.95"
                                   strokeLinejoin="round"
                                   strokeLinecap="round"
                                   points={s.polyline}
@@ -2481,10 +2810,10 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                                     key={`${s.meta.key}-b-${bIdx}`}
                                     cx={bp.x}
                                     cy={bp.y}
-                                    r={2.5}
+                                    r={2.8}
                                     fill="var(--app-card)"
                                     stroke={s.meta.color}
-                                    strokeWidth="1.4"
+                                    strokeWidth="1.6"
                                   />
                                 ))}
                               {s.points.map((pt, pIdx) => (
@@ -2492,10 +2821,11 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                                   key={`${s.meta.key}-p-${pIdx}`}
                                   cx={pt.x}
                                   cy={pt.y}
-                                  r={3.8}
+                                  r={4.2}
                                   fill={s.meta.color}
-                                  stroke="var(--app-card)"
-                                  strokeWidth="1.5"
+                                  stroke="var(--app-text-subtle)"
+                                  strokeOpacity="0.45"
+                                  strokeWidth="1.2"
                                 >
                                   <title>
                                     {`${s.meta.label} · ${pt.label}: ${pt.score > 0 ? '+' : ''}${pt.score.toFixed(2)} (${pt.count} ${pt.count === 1 ? 'nota' : 'note'})`}
@@ -2568,7 +2898,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                             <polyline
                               fill="none"
                               stroke={s.meta.color}
-                              strokeWidth="2.1"
+                              strokeWidth="2.6"
                               strokeLinejoin="round"
                               strokeLinecap="round"
                               points={s.polyline}
@@ -2579,10 +2909,11 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                               key={`pdf-dim-pt-${s.meta.key}-${pIdx}`}
                               cx={pt.x}
                               cy={pt.y}
-                              r={3.5}
+                              r={3.8}
                               fill={s.meta.color}
-                              stroke="#FFFFFF"
-                              strokeWidth="1.2"
+                              stroke="#78716C"
+                              strokeOpacity="0.45"
+                              strokeWidth="1.1"
                             />
                           ))}
                         </g>
@@ -2621,7 +2952,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                   <div
                     key={item.valence}
                     style={{
-                      width: `${(item.count / (flatEntries.length || 1)) * 100}%`,
+                      width: `${(item.weight / (item.totalWeight || 1)) * 100}%`,
                       background: getValenceBackground(item.valence),
                     }}
                     title={`${item.meta.label} (${item.meta.scoreLabel}): ${item.count} (${item.pct}%)`}
@@ -2785,7 +3116,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           ) : (
             <div className="mt-4 space-y-3">
               {dayPeriodStats.map((dp) => {
-                const total = dp.count || 1;
+                const totalWeight = dp.weightSum || 1;
                 return (
                   <div key={dp.period} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
@@ -2800,7 +3131,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                           {dp.valenceCounts.very_positive > 0 && (
                             <div
                               style={{
-                                width: `${(dp.valenceCounts.very_positive / total) * 100}%`,
+                                width: `${(dp.valenceWeights.very_positive / totalWeight) * 100}%`,
                                 backgroundColor: '#0EA5E9',
                               }}
                               title={`Contento (+2 Celeste): ${dp.valenceCounts.very_positive}`}
@@ -2809,7 +3140,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                           {dp.valenceCounts.positive > 0 && (
                             <div
                               style={{
-                                width: `${(dp.valenceCounts.positive / total) * 100}%`,
+                                width: `${(dp.valenceWeights.positive / totalWeight) * 100}%`,
                                 backgroundColor: '#7DD3FC',
                               }}
                               title={`Abbastanza bene (+1 Celeste chiaro): ${dp.valenceCounts.positive}`}
@@ -2818,7 +3149,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                           {dp.valenceCounts.middle > 0 && (
                             <div
                               style={{
-                                width: `${(dp.valenceCounts.middle / total) * 100}%`,
+                                width: `${(dp.valenceWeights.middle / totalWeight) * 100}%`,
                                 backgroundColor: '#F59E0B',
                               }}
                               title={`Normale (0 Ambra): ${dp.valenceCounts.middle}`}
@@ -2827,7 +3158,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                           {dp.valenceCounts.mild_negative > 0 && (
                             <div
                               style={{
-                                width: `${(dp.valenceCounts.mild_negative / total) * 100}%`,
+                                width: `${(dp.valenceWeights.mild_negative / totalWeight) * 100}%`,
                                 backgroundColor: '#FCA5A5',
                               }}
                               title={`Male (-1 Rosso chiaro): ${dp.valenceCounts.mild_negative}`}
@@ -2836,7 +3167,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                           {dp.redCount > 0 && (
                             <div
                               style={{
-                                width: `${(dp.redCount / total) * 100}%`,
+                                width: `${(dp.redWeight / totalWeight) * 100}%`,
                                 backgroundColor: '#EF4444',
                               }}
                               title={`Malissimo (-2 Rosso): ${dp.redCount}`}
@@ -2845,7 +3176,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                           {dp.anthraciteCount > 0 && (
                             <div
                               style={{
-                                width: `${(dp.anthraciteCount / total) * 100}%`,
+                                width: `${(dp.anthraciteWeight / totalWeight) * 100}%`,
                                 backgroundColor: '#3F3F46',
                               }}
                               title={`Malissimo (-2 Antracita): ${dp.anthraciteCount}`}
@@ -2988,7 +3319,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     {sensationAnalytics.veryPositiveCount > 0 && (
                       <div
                         style={{
-                          width: `${(sensationAnalytics.veryPositiveCount / sensationAnalytics.totalBullets) * 100}%`,
+                          width: `${(sensationAnalytics.veryPositiveWeight / (sensationAnalytics.totalWeight || 1)) * 100}%`,
                         }}
                         className="bg-sky-500"
                         title={`Contento (+2 Celeste): ${sensationAnalytics.veryPositiveCount}`}
@@ -2997,7 +3328,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     {sensationAnalytics.positiveCount > 0 && (
                       <div
                         style={{
-                          width: `${(sensationAnalytics.positiveCount / sensationAnalytics.totalBullets) * 100}%`,
+                          width: `${(sensationAnalytics.positiveWeight / (sensationAnalytics.totalWeight || 1)) * 100}%`,
                         }}
                         className="bg-sky-300"
                         title={`Abbastanza bene (+1 Celeste chiaro): ${sensationAnalytics.positiveCount}`}
@@ -3006,7 +3337,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     {sensationAnalytics.middleCount > 0 && (
                       <div
                         style={{
-                          width: `${(sensationAnalytics.middleCount / sensationAnalytics.totalBullets) * 100}%`,
+                          width: `${(sensationAnalytics.middleWeight / (sensationAnalytics.totalWeight || 1)) * 100}%`,
                         }}
                         className="bg-amber-400"
                         title={`Normale (0 Ambra): ${sensationAnalytics.middleCount}`}
@@ -3015,7 +3346,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     {sensationAnalytics.mildNegativeCount > 0 && (
                       <div
                         style={{
-                          width: `${(sensationAnalytics.mildNegativeCount / sensationAnalytics.totalBullets) * 100}%`,
+                          width: `${(sensationAnalytics.mildNegativeWeight / (sensationAnalytics.totalWeight || 1)) * 100}%`,
                         }}
                         className="bg-rose-300"
                         title={`Male (-1 Rosso chiaro): ${sensationAnalytics.mildNegativeCount}`}
@@ -3024,7 +3355,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     {sensationAnalytics.negativeCount > 0 && (
                       <div
                         style={{
-                          width: `${(sensationAnalytics.negativeCount / sensationAnalytics.totalBullets) * 100}%`,
+                          width: `${(sensationAnalytics.negativeWeight / (sensationAnalytics.totalWeight || 1)) * 100}%`,
                           background: NEGATIVE_SPLIT_GRADIENT,
                         }}
                         title={`Malissimo (-2 Rosso/Antracita): ${sensationAnalytics.negativeCount}`}

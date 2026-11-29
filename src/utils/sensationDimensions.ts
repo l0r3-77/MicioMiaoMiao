@@ -21,35 +21,35 @@ export const SENSATION_DIMENSIONS: SensationDimensionMeta[] = [
     key: 'umore',
     label: 'Umore',
     shortLabel: 'Umore',
-    color: '#0EA5E9',
+    color: '#C4B5FD',
     scaleHint: '+2 felice · -2 giù',
   },
   {
     key: 'energia_mentale',
     label: 'Energia mentale',
     shortLabel: 'Mentale',
-    color: '#8B5CF6',
+    color: '#86EFAC',
     scaleHint: '+2 lucido · -2 scarico',
   },
   {
     key: 'energia_fisica',
     label: 'Energia fisica',
     shortLabel: 'Fisica',
-    color: '#10B981',
+    color: '#BEF264',
     scaleHint: '+2 carico · -2 stanco',
   },
   {
     key: 'stress',
     label: 'Stress',
     shortLabel: 'Stress',
-    color: '#F97316',
+    color: '#FED7AA',
     scaleHint: '+2 calmo · -2 alto',
   },
   {
     key: 'ansia',
     label: 'Ansia',
     shortLabel: 'Ansia',
-    color: '#E11D48',
+    color: '#F5D0FE',
     scaleHint: '+2 quieto · -2 forte',
   },
 ];
@@ -268,7 +268,7 @@ const SIGNAL_RULES: WeightedSignalRule[] = [
   },
   {
     dimension: 'ansia',
-    pattern: /\b(ansia|ansios\w*|angosc\w*|agitaz\w*|agitat\w*|inquiet\w*|irrequiet\w*|preoccupat\w*|preoccupazion\w*|timor\w*|paur\w*|apprension\w*|rimugin\w*|pensieri\s+(?:fissi|intrusivi|ossessivi|in\s+loop|che\s+girano)|nodo\s+(?:alla\s+gola|allo\s+stomaco)|peso\s+sul\s+petto|stretta\s+al\s+petto|allarme\s+interno|stato\s+d\s*allerta|sulle\s+spine|smangi\w*|ansia\s*(?:media|medio[\s-]alta|alta|forte|costante|crescente))\b/g,
+    pattern: /\b(ansia|ansios\w*|angosc\w*|agitaz\w*|agitat\w*|inquiet\w*|irrequiet\w*|preoccupat\w*|preoccupazion\w*|timor\w*|paur\w*|apprension\w*|rimugin\w*|controll\w*\s+(?:compulsiv\w*|continu\w*|ripetut\w*|mille\s+volte|sempre|tutto|se\s+ho\s+chiuso|porta|gas|chiav\w*|messagg\w*|telefono|notific\w*)|continu\w*\s+a\s+(?:controll\w*|verific\w*)|ricontroll\w*|compulsion\w*|ossession\w*|ritual\w*|fissazion\w*|non\s+riesco\s+a\s+smettere\s+di\s+controll\w*|devo\s+controllare|verifica\w*\s+continu\w*|dubbio\s+continuo|non\s+(?:mi\s+)?riesc\w*\s+(?:a\s+|piu\s+a\s+)?pensar\w*|troppi\s+pensieri|mille\s+pensieri|cascata\s+di\s+pensieri|sovraccarico\s+di\s+pensieri|testa\s+(?:piena|affollata|che\s+frulla|che\s+non\s+si\s+ferma|piena\s+di\s+pensieri)|mente\s+(?:piena|che\s+corre|che\s+non\s+stacca|intasata)|pensieri\s+(?:fissi|intrusivi|ossessivi|in\s+loop|che\s+girano|in\s+continuazione|che\s+corrono|affollati|fastidiosi|negativi)|non\s+stacco\s+la\s+testa|faccio\s+fatica\s+a\s+ragionar\w*|nodo\s+(?:alla\s+gola|allo\s+stomaco)|peso\s+sul\s+petto|stretta\s+al\s+petto|allarme\s+interno|stato\s+d\s*allerta|sulle\s+spine|smangi\w*|ansia\s*(?:media|medio[\s-]alta|alta|forte|costante|crescente))\b/g,
     baseScore: -1.45,
     weight: 1.5,
   },
@@ -440,6 +440,33 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
     result.umore = colorScore;
   }
 
+  // 4. Bidirectional Stress <-> Ansia correlation (always keeping original note color as primary anchor):
+  //    - If named separately, keep them distinct while letting absence of stress lift anxiety upward.
+  //    - If only one is detected, correlate the other so e.g. "zero stress" lifts both stress & ansia.
+  const hadExplicitStress = accum.stress.weight > 0;
+  const hadExplicitAnsia = accum.ansia.weight > 0;
+
+  if (hadExplicitStress && !hadExplicitAnsia && result.stress !== undefined) {
+    result.ansia = clampValenceScore(result.stress * 0.88 + colorScore * 0.12);
+  } else if (!hadExplicitStress && hadExplicitAnsia && result.ansia !== undefined) {
+    if (entry.color === 'red' && result.ansia > 0) {
+      result.stress = -2;
+    } else {
+      result.stress = clampValenceScore(result.ansia * 0.88 + colorScore * 0.12);
+    }
+  } else if (
+    hadExplicitStress &&
+    hadExplicitAnsia &&
+    result.stress !== undefined &&
+    result.ansia !== undefined
+  ) {
+    if (result.stress >= 0.55 && result.ansia < result.stress) {
+      result.ansia = clampValenceScore(result.ansia * 0.58 + result.stress * 0.42);
+    } else if (result.ansia >= 0.55 && result.stress < result.ansia) {
+      result.stress = clampValenceScore(result.stress * 0.65 + result.ansia * 0.35);
+    }
+  }
+
   // Anthracite (-2 apathy/drained) and Red (-2 stress/anger) carry clear primary dimension meaning even in brief notes
   if (entry.color === 'anthracite') {
     if (result.energia_mentale === undefined) {
@@ -451,6 +478,9 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
   } else if (entry.color === 'red') {
     if (result.stress === undefined) {
       result.stress = -2;
+    }
+    if (result.ansia === undefined) {
+      result.ansia = -1.75;
     }
   }
 

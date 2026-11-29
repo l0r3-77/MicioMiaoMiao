@@ -16,6 +16,7 @@ import {
 } from '../utils/dateUtils';
 import type { LayoutSectionKey, SectionLayoutState } from '../utils/layoutPreferences';
 import { NOTE_COLORS } from '../utils/noteColors';
+import { computeDayColorBreakdown } from '../utils/timeWeighting';
 import { CHIBI_CAT_MASCOTS, getNekoForDate } from '../utils/nekoCatalog';
 import { CatIllustration } from './CatIllustration';
 import {
@@ -844,41 +845,53 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
               const cellEntries = getFilteredEntries(cellDayNote, colorFilter, searchQuery);
               const isSelected = cell.isoDate === selectedDate;
               const isToday = cell.isoDate === todayISO;
+              const breakdown =
+                cellEntries.length > 0 ? computeDayColorBreakdown(cellEntries) : null;
+              const hasFill = Boolean(breakdown && breakdown.backgroundCss);
+              const tooltipSummary = breakdown
+                ? breakdown.slices.map((s) => `${s.label} ${s.pct}%`).join(' · ')
+                : undefined;
 
               return (
                 <button
                   key={cell.isoDate}
                   type="button"
                   onClick={() => onSelectDate(cell.isoDate)}
-                  className={`min-h-[54px] sm:min-h-[68px] flex flex-col items-start justify-between rounded-xl border p-1.5 sm:p-2 text-left transition-colors ${
-                    isSelected
-                      ? 'border-[var(--app-btn-bg)] bg-[var(--app-btn-bg)] text-[var(--app-btn-text)]'
-                      : isToday
-                        ? 'border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] text-[var(--app-text)]'
-                        : cell.inCurrentMonth
-                          ? 'border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-text)] hover:border-[var(--app-accent-soft-border)]'
-                          : 'border-transparent bg-[var(--app-bg)] text-[var(--app-text-subtle)] hover:bg-[var(--app-card-alt)]'
+                  title={tooltipSummary}
+                  style={hasFill ? { background: breakdown!.backgroundCss } : undefined}
+                  className={`min-h-[54px] sm:min-h-[68px] flex flex-col items-start justify-between rounded-xl border p-1.5 sm:p-2 text-left transition-all ${
+                    hasFill
+                      ? isSelected
+                        ? 'border-[var(--app-btn-bg)] ring-2 ring-[var(--app-btn-bg)] ring-offset-1 ring-offset-[var(--app-card)] text-white shadow-md'
+                        : isToday
+                          ? 'border-[var(--app-accent)] ring-2 ring-[var(--app-accent)] text-white'
+                          : 'border-black/15 dark:border-white/20 text-white hover:brightness-95'
+                      : isSelected
+                        ? 'border-[var(--app-btn-bg)] bg-[var(--app-btn-bg)] text-[var(--app-btn-text)]'
+                        : isToday
+                          ? 'border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] text-[var(--app-text)]'
+                          : cell.inCurrentMonth
+                            ? 'border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-text)] hover:border-[var(--app-accent-soft-border)]'
+                            : 'border-transparent bg-[var(--app-bg)] text-[var(--app-text-subtle)] hover:bg-[var(--app-card-alt)]'
                   }`}
                 >
-                  <span className="font-mono text-xs font-semibold tabular-nums">
+                  <span
+                    className={`font-mono text-xs font-bold tabular-nums ${
+                      hasFill ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.72)]' : ''
+                    }`}
+                  >
                     {cell.dayNumber}
                   </span>
 
                   {cellEntries.length > 0 && (
-                    <div className="flex w-full items-center justify-between gap-1 mt-1">
-                      <div className="flex items-center gap-0.5 overflow-hidden">
-                        {cellEntries.slice(0, 3).map((entry) => (
-                          <span
-                            key={entry.id}
-                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                              (NOTE_COLORS[entry.color] || NOTE_COLORS.amber).dotClass
-                            }`}
-                          />
-                        ))}
-                      </div>
+                    <div className="flex w-full items-center justify-end mt-1">
                       <span
-                        className={`font-mono text-[10px] tabular-nums ${
-                          isSelected ? 'opacity-80' : 'text-[var(--app-text-muted)]'
+                        className={`font-mono text-[10px] font-semibold tabular-nums ${
+                          hasFill
+                            ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.72)]'
+                            : isSelected
+                              ? 'opacity-80'
+                              : 'text-[var(--app-text-muted)]'
                         }`}
                       >
                         {cellEntries.length}
