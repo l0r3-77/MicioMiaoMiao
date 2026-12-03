@@ -73,7 +73,7 @@ export interface CustomCatEmoticonDef {
   label: string;
   accentColor: string;
   keywordTokens: string[];
-  nekoCorner: 'bottom-right' | 'top-left' | 'top-right' | 'ears-top';
+  nekoCorner: 'bottom-right' | 'top-left' | 'top-right' | 'ears-top' | 'none';
   shapes: SafeSvgShape[];
   createdAt: string;
   isCustom: true;
@@ -1179,7 +1179,8 @@ export async function requestCreateCustomCatIcon(
       nekoCorner:
         data.icon.nekoCorner === 'top-left' ||
         data.icon.nekoCorner === 'top-right' ||
-        data.icon.nekoCorner === 'ears-top'
+        data.icon.nekoCorner === 'ears-top' ||
+        data.icon.nekoCorner === 'none'
           ? data.icon.nekoCorner
           : 'bottom-right',
       shapes: data.icon.shapes,

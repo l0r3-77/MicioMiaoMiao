@@ -313,3 +313,54 @@ export function migrateNightOwlDailyNotes(
 
   return { notes: normalized, changed };
 }
+
+/**
+ * Returns the full daily note title when the user customized it or appended text
+ * beyond the default "Diario del <data>" string; returns null if untouched/empty.
+ */
+export function getCustomDailyTitle(
+  dailyNote?: Pick<DailyNote, 'date' | 'title'> | null
+): string | null {
+  if (!dailyNote) return null;
+  const trimmed = (dailyNote.title || '').trim();
+  if (!trimmed) return null;
+  const defaultTitle = `Diario del ${formatItalianDateShort(dailyNote.date)}`.trim().toLowerCase();
+  if (trimmed.toLowerCase() === defaultTitle) return null;
+  return trimmed;
+}
+
+export type DuplicateRepeatMode = 'none' | 'daily' | 'every_2_days' | 'weekly' | 'monthly';
+
+export function buildRepeatedISODates(
+  startIso: string,
+  mode: DuplicateRepeatMode,
+  occurrences: number
+): string[] {
+  if (!startIso) return [];
+  const count = mode === 'none' ? 1 : Math.max(1, Math.min(30, Math.round(occurrences || 1)));
+  if (count === 1 || mode === 'none') return [startIso];
+
+  const dates: string[] = [startIso];
+  const base = parseISODate(startIso);
+  const baseDay = base.getDate();
+
+  for (let i = 1; i < count; i++) {
+    if (mode === 'daily') {
+      dates.push(addDaysISO(startIso, i));
+    } else if (mode === 'every_2_days') {
+      dates.push(addDaysISO(startIso, i * 2));
+    } else if (mode === 'weekly') {
+      dates.push(addDaysISO(startIso, i * 7));
+    } else if (mode === 'monthly') {
+      const targetMonthDate = new Date(base.getFullYear(), base.getMonth() + i, 1);
+      const maxDayInMonth = new Date(
+        targetMonthDate.getFullYear(),
+        targetMonthDate.getMonth() + 1,
+        0
+      ).getDate();
+      targetMonthDate.setDate(Math.min(baseDay, maxDayInMonth));
+      dates.push(toISODate(targetMonthDate));
+    }
+  }
+  return dates;
+}

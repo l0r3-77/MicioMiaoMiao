@@ -337,40 +337,57 @@ export const DailyTodoSection: React.FC<DailyTodoSectionProps> = ({
 
   const handleDuplicateToOrganize = (
     sourceNote: DuplicateSourcePayload,
-    date: string,
+    dates: string | string[],
     phase: DayPhaseKey
   ) => {
+    const rawList = Array.isArray(dates) ? dates : [dates];
+    const targetDates = Array.from(new Set(rawList.map((d) => d.trim()).filter(Boolean)));
+    if (targetDates.length === 0) return;
+
     pushOrganizeUndo();
     const nowIso = new Date().toISOString();
-    onSetOrganizeItems((prev) => {
-      const existing = prev.filter((i) => i.date === date && i.phase === phase);
-      const maxOrder =
-        existing.length > 0 ? Math.max(...existing.map((i) => i.order)) + 1 : 0;
-      const duplicateItem: OrganizeNoteItem = {
-        id: crypto.randomUUID(),
-        date,
-        phase,
-        text: sourceNote.text,
-        ...(sourceNote.details?.trim() ? { details: sourceNote.details.trim() } : {}),
-        emoji: resolveCatEmoticonId(
-          sourceNote.emoji,
-          sourceNote.text,
-          sourceNote.blockHint
-        ),
-        color: 'none',
-        done: sourceNote.done,
-        order: maxOrder,
-        source: sourceNote.source,
-        ...(sourceNote.reminderDate ? { reminderDate: sourceNote.reminderDate } : {}),
-        ...(sourceNote.reminderTime ? { reminderTime: sourceNote.reminderTime } : {}),
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      return [...prev, duplicateItem];
-    });
-    onNotify(
-      `Nota duplicata in ${formatItalianDateShort(date)} · ${DAY_PHASE_MAP[phase].title}`
+    const resolvedEmoji = resolveCatEmoticonId(
+      sourceNote.emoji,
+      sourceNote.text,
+      sourceNote.blockHint
     );
+
+    onSetOrganizeItems((prev) => {
+      const next = [...prev];
+      for (const date of targetDates) {
+        const existing = next.filter((i) => i.date === date && i.phase === phase);
+        const maxOrder =
+          existing.length > 0 ? Math.max(...existing.map((i) => i.order)) + 1 : 0;
+        const duplicateItem: OrganizeNoteItem = {
+          id: crypto.randomUUID(),
+          date,
+          phase,
+          text: sourceNote.text,
+          ...(sourceNote.details?.trim() ? { details: sourceNote.details.trim() } : {}),
+          emoji: resolvedEmoji,
+          color: 'none',
+          done: sourceNote.done,
+          order: maxOrder,
+          source: sourceNote.source,
+          ...(sourceNote.reminderDate ? { reminderDate: sourceNote.reminderDate } : {}),
+          ...(sourceNote.reminderTime ? { reminderTime: sourceNote.reminderTime } : {}),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        next.push(duplicateItem);
+      }
+      return next;
+    });
+
+    if (targetDates.length === 1) {
+      onNotify(
+        `Nota duplicata in ${formatItalianDateShort(targetDates[0])} · ${DAY_PHASE_MAP[phase].title}`
+      );
+    } else {
+      onNotify(
+        `Nota duplicata in ${targetDates.length} giornate · ${DAY_PHASE_MAP[phase].title}`
+      );
+    }
   };
 
   return (

@@ -9,6 +9,7 @@ import {
   formatItalianMonthYear,
   formatItalianWeekdayShort,
   getAgendaDefaultDateISO,
+  getCustomDailyTitle,
   getMonthCalendarCells,
   getWeekDaysISO,
   parseISODate,
@@ -627,6 +628,23 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
                   </div>
                 </div>
 
+                {(() => {
+                  const customDayTitle = getCustomDailyTitle(dayNote);
+                  if (!customDayTitle) return null;
+                  return (
+                    <p
+                      title={customDayTitle}
+                      className={`mt-1.5 font-semibold text-[var(--app-accent-text)] break-words ${
+                        zoomLevel === 'overview'
+                          ? 'text-[9px] leading-[1.15]'
+                          : 'text-[11px] leading-snug'
+                      }`}
+                    >
+                      {customDayTitle}
+                    </p>
+                  );
+                })()}
+
                 {/* Entries inside each Weekly Day Column */}
                 <div
                   className={`mt-2 flex-1 flex flex-col ${
@@ -745,6 +763,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
   agendaMode,
   colorFilter,
   searchQuery,
+  defaultZoomLevel = 'full',
   highlightedEntryId = null,
   sectionLayout,
   onChangeAgendaMode,
@@ -763,9 +782,11 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
   const year = parsed.getFullYear();
   const monthIndex = parsed.getMonth();
 
+  const [zoomLevel, setZoomLevel] = usePersistedZoom('agendavoce_monthly_zoom_v1', defaultZoomLevel);
   const cells = getMonthCalendarCells(year, monthIndex);
   const selectedDayNote = dailyNotes.find((d) => d.date === selectedDate);
   const selectedDayEntries = getFilteredEntries(selectedDayNote, colorFilter, searchQuery);
+  const selectedCustomTitle = getCustomDailyTitle(selectedDayNote);
 
   const shiftMonth = (delta: number) => {
     const d = new Date(year, monthIndex + delta, 1);
@@ -843,14 +864,18 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
             {cells.map((cell) => {
               const cellDayNote = dailyNotes.find((d) => d.date === cell.isoDate);
               const cellEntries = getFilteredEntries(cellDayNote, colorFilter, searchQuery);
+              const cellCustomTitle = getCustomDailyTitle(cellDayNote);
               const isSelected = cell.isoDate === selectedDate;
               const isToday = cell.isoDate === todayISO;
               const breakdown =
                 cellEntries.length > 0 ? computeDayColorBreakdown(cellEntries) : null;
               const hasFill = Boolean(breakdown && breakdown.backgroundCss);
-              const tooltipSummary = breakdown
-                ? breakdown.slices.map((s) => `${s.label} ${s.pct}%`).join(' · ')
-                : undefined;
+              const tooltipParts: string[] = [];
+              if (cellCustomTitle) tooltipParts.push(cellCustomTitle);
+              if (breakdown) {
+                tooltipParts.push(breakdown.slices.map((s) => `${s.label} ${s.pct}%`).join(' · '));
+              }
+              const tooltipSummary = tooltipParts.length > 0 ? tooltipParts.join(' — ') : undefined;
 
               return (
                 <button
@@ -859,7 +884,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
                   onClick={() => onSelectDate(cell.isoDate)}
                   title={tooltipSummary}
                   style={hasFill ? { background: breakdown!.backgroundCss } : undefined}
-                  className={`min-h-[54px] sm:min-h-[68px] flex flex-col items-start justify-between rounded-xl border p-1.5 sm:p-2 text-left transition-all ${
+                  className={`min-h-[56px] sm:min-h-[72px] flex flex-col items-start justify-between rounded-xl border p-1 sm:p-2 text-left transition-all ${
                     hasFill
                       ? isSelected
                         ? 'border-[var(--app-btn-bg)] ring-2 ring-[var(--app-btn-bg)] ring-offset-1 ring-offset-[var(--app-card)] text-white shadow-md'
@@ -876,17 +901,31 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
                   }`}
                 >
                   <span
-                    className={`font-mono text-xs font-bold tabular-nums ${
+                    className={`font-mono text-xs font-bold tabular-nums leading-none ${
                       hasFill ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.72)]' : ''
                     }`}
                   >
                     {cell.dayNumber}
                   </span>
 
+                  {cellCustomTitle && (
+                    <span
+                      className={`mt-0.5 block w-full text-[7.5px] sm:text-[9px] font-semibold leading-[1.1] line-clamp-2 break-words ${
+                        hasFill
+                          ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.88)]'
+                          : isSelected
+                            ? 'text-[var(--app-btn-text)]'
+                            : 'text-[var(--app-text)]'
+                      }`}
+                    >
+                      {cellCustomTitle}
+                    </span>
+                  )}
+
                   {cellEntries.length > 0 && (
-                    <div className="flex w-full items-center justify-end mt-1">
+                    <div className="flex w-full items-center justify-end mt-0.5">
                       <span
-                        className={`font-mono text-[10px] font-semibold tabular-nums ${
+                        className={`font-mono text-[10px] font-semibold tabular-nums leading-none ${
                           hasFill
                             ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.72)]'
                             : isSelected
@@ -909,11 +948,16 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
       id: 'monthly_day_notes',
       render: () => (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold capitalize text-[var(--app-text)]">
                 {formatItalianDateLong(selectedDate)}
               </h3>
+              {selectedCustomTitle && (
+                <p className="text-xs font-semibold text-[var(--app-accent-text)] break-words mt-0.5">
+                  {selectedCustomTitle}
+                </p>
+              )}
               <p className="text-xs text-[var(--app-text-muted)] tabular-nums">
                 {selectedDayEntries.length}{' '}
                 {selectedDayEntries.length === 1 ? 'appunto nella nota' : 'appunti nella nota'}
@@ -922,11 +966,15 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
             <button
               type="button"
               onClick={() => onCreateBlankEntry(selectedDate)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] px-3 py-1.5 text-xs font-semibold text-[var(--app-text)] hover:bg-[var(--app-card-alt)]"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] px-3 py-1.5 text-xs font-semibold text-[var(--app-text)] hover:bg-[var(--app-card-alt)] shrink-0"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Nuovo appunto
             </button>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] px-3 py-2 shadow-xs">
+            <ZoomControlBar zoomLevel={zoomLevel} onChangeZoom={setZoomLevel} compact />
           </div>
 
           {!selectedDayNote || selectedDayEntries.length === 0 ? (
@@ -941,6 +989,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
           ) : (
             <DailyNoteCard
               dailyNote={selectedDayNote}
+              zoomLevel={zoomLevel}
               colorFilter={colorFilter}
               searchQuery={searchQuery}
               highlightedEntryId={highlightedEntryId}

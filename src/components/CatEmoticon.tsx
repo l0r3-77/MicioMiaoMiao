@@ -221,7 +221,7 @@ export const CatEmoticonIcon: React.FC<CatEmoticonIconProps> = ({
           {customDef.shapes.map((shape, idx) => renderSafeShape(shape, idx))}
           {customDef.nekoCorner === 'top-left' && <MiniPeekingNeko x={2} y={2} scale={0.82} />}
           {customDef.nekoCorner === 'top-right' && <MiniPeekingNeko x={22} y={2} scale={0.82} />}
-          {(customDef.nekoCorner === 'bottom-right' || !customDef.nekoCorner) && (
+          {customDef.nekoCorner === 'bottom-right' && (
             <MiniPeekingNeko x={21.5} y={21.5} scale={0.84} />
           )}
         </g>

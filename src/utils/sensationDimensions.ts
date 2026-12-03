@@ -6,7 +6,8 @@ export type SensationDimensionKey =
   | 'energia_mentale'
   | 'energia_fisica'
   | 'stress'
-  | 'ansia';
+  | 'ansia'
+  | 'focus';
 
 export interface SensationDimensionMeta {
   key: SensationDimensionKey;
@@ -52,6 +53,13 @@ export const SENSATION_DIMENSIONS: SensationDimensionMeta[] = [
     color: '#F5D0FE',
     scaleHint: '+2 quieto · -2 forte',
   },
+  {
+    key: 'focus',
+    label: 'Focus / Concentrazione',
+    shortLabel: 'Focus',
+    color: '#99F6E4',
+    scaleHint: '+2 immerso · -2 distratto',
+  },
 ];
 
 export const SENSATION_DIMENSION_MAP: Record<SensationDimensionKey, SensationDimensionMeta> = {
@@ -60,6 +68,7 @@ export const SENSATION_DIMENSION_MAP: Record<SensationDimensionKey, SensationDim
   energia_fisica: SENSATION_DIMENSIONS[2],
   stress: SENSATION_DIMENSIONS[3],
   ansia: SENSATION_DIMENSIONS[4],
+  focus: SENSATION_DIMENSIONS[5],
 };
 
 interface WeightedSignalRule {
@@ -149,35 +158,35 @@ const SIGNAL_RULES: WeightedSignalRule[] = [
     weight: 1.6,
   },
 
-  // ===== ENERGIA MENTALE (+2 lucido/focus/motivato -> -2 confuso/distratto/burnout) =====
+  // ===== ENERGIA MENTALE (+2 lucido/motivato -> -2 confuso/burnout) =====
   {
     dimension: 'energia_mentale',
-    pattern: /\b(lucidissim\w*|super\s+concentrat\w*|iper[\s-]?focus|mente\s+(?:brillante|fresca|limpida|veloce|reattiva|super\s+chiara)|chiarezza\s+totale|energia\s+mentale\s+(?:altissima|al\s+massimo|ottima)|ispiratissim\w*|pieno\s+di\s+idee)\b/g,
+    pattern: /\b(lucidissim\w*|mente\s+(?:brillante|fresca|limpida|veloce|reattiva|super\s+chiara)|chiarezza\s+totale|energia\s+mentale\s+(?:altissima|al\s+massimo|ottima)|ispiratissim\w*|pieno\s+di\s+idee|in\s+palla)\b/g,
     baseScore: 1.9,
     weight: 1.5,
   },
   {
     dimension: 'energia_mentale',
-    pattern: /\b(lucid\w*|lucidita|concentrat\w*|concentrazione|focus\s*(?:alto|buono|ottimo|attivo|presente|recuperato|chiaro|ritrovato)|focalizzat\w*|attento|attenta|mente\s+(?:chiara|lucida|attiva|presente|riposata|libera)|energia\s+mentale\s+(?:buona|alta|discreta|positiva|presente)|motivat\w*|ispirat\w*|creativ\w*|produttiv\w*|chiarezza\s+mentale|voglia\s+di\s+fare)\b/g,
+    pattern: /\b(lucid\w*|lucidita|mente\s+(?:chiara|lucida|attiva|presente|riposata|libera)|energia\s+mentale\s+(?:buona|alta|discreta|positiva|presente)|motivat\w*|ispirat\w*|creativ\w*|produttiv\w*|chiarezza\s+mentale|voglia\s+di\s+fare)\b/g,
     baseScore: 1.3,
     weight: 1.35,
   },
   {
     dimension: 'energia_mentale',
-    pattern: /\b(focus\s*(?:normale|medio|discreto|stabile)|energia\s+mentale\s+(?:media|normale|stabile))\b/g,
+    pattern: /\b(energia\s+mentale\s+(?:media|normale|stabile)|mente\s+(?:normale|stabile))\b/g,
     baseScore: 0,
     weight: 1.1,
     allowNegationFlip: false,
   },
   {
     dimension: 'energia_mentale',
-    pattern: /\b(distratt\w*|poca\s+concentraz\w*|scarsa\s+concentraz\w*|fatico\s+a\s+concentr\w*|non\s+riesco\s+a\s+concentr\w*|focus\s*(?:basso|scarso|calo|calato|debole|perso|difficile|assente|esaurito|zero)|nebbia\s+mentale|mente\s+(?:annebbiata|confusa|lenta|stanca|piena|affollata|chiusa)|confus\w*|spaesat\w*|svogliat\w*|procrastin\w*|stanchezza\s+mentale|affaticamento\s+mentale|energia\s+mentale\s+(?:bassa|poca|calata|in\s+calo))\b/g,
+    pattern: /\b(nebbia\s+mentale|mente\s+(?:annebbiata|confusa|lenta|stanca|piena|affollata|chiusa)|confus\w*|spaesat\w*|svogliat\w*|scazz\w*|procrastin\w*|stanchezza\s+mentale|affaticamento\s+mentale|energia\s+mentale\s+(?:bassa|poca|calata|in\s+calo)|testa\s+pesante|fuso|fusa)\b/g,
     baseScore: -1.35,
     weight: 1.4,
   },
   {
     dimension: 'energia_mentale',
-    pattern: /\b(burnout|esaurit\w*\s+mental\w*|mente\s+(?:svuotata|fritta|a\s+pezzi|bruciata|bloccata|esaurita)|energia\s+mentale\s+(?:zero|esaurita|scarica|a\s+zero|nulla|assente)|zero\s+(?:voglia|focus|concentraz\w*)|blocco\s+mentale|apatic\w*|apatia|testa\s+(?:che\s+scoppia|fusa|vuota|pesantissim\w*))\b/g,
+    pattern: /\b(burnout|esaurit\w*\s+mental\w*|mente\s+(?:svuotata|fritta|a\s+pezzi|bruciata|bloccata|esaurita)|energia\s+mentale\s+(?:zero|esaurita|scarica|a\s+zero|nulla|assente)|zero\s+voglia|blocco\s+mentale|apatic\w*|apatia|testa\s+(?:che\s+scoppia|fusa|vuota|pesantissim\w*))\b/g,
     baseScore: -1.9,
     weight: 1.6,
   },
@@ -278,12 +287,46 @@ const SIGNAL_RULES: WeightedSignalRule[] = [
     baseScore: -2,
     weight: 1.65,
   },
+
+  // ===== FOCUS / CONCENTRAZIONE (+2 immerso/iper-focus -> -2 distratto/zero attenzione) =====
+  {
+    dimension: 'focus',
+    pattern: /\b(super\s+concentrat\w*|concentratissim\w*|iper[\s-]?focus|focus\s*(?:altissimo|massimo|totale|pieno|incredibile|super|al\s+massimo)|massima\s+concentraz\w*|immersione\s+totale|completamente\s+assort\w*|in\s+flow|super\s+sul\s+pezzo)\b/g,
+    baseScore: 1.9,
+    weight: 1.55,
+  },
+  {
+    dimension: 'focus',
+    pattern: /\b(concentrat\w*|concentrazione\s*(?:buona|alta|ottima|ritrovata|presente|discreta)?|focus\s*(?:alto|buono|ottimo|attivo|presente|recuperato|chiaro|ritrovato|solido)|focalizzat\w*|attento|attenta|attenzione\s+(?:buona|alta|presente|viva)|sul\s+pezzo|immerso|immersa|preso\s+bene|riesco\s+a\s+(?:concentr\w*|seguire|finire|lavorare\s+bene|studiare\s+bene))\b/g,
+    baseScore: 1.35,
+    weight: 1.4,
+  },
+  {
+    dimension: 'focus',
+    pattern: /\b(focus\s*(?:normale|medio|discreto|stabile|regolare)|concentrazione\s*(?:media|normale|stabile|discreta))\b/g,
+    baseScore: 0,
+    weight: 1.15,
+    allowNegationFlip: false,
+  },
+  {
+    dimension: 'focus',
+    pattern: /\b(distratt\w*|distrazione|poca\s+concentraz\w*|scarsa\s+concentraz\w*|poco\s+focus|scarso\s+focus|calo\s+(?:di\s+|nel\s+)?(?:focus|concentraz\w*|attenzione)|fatico\s+a\s+concentr\w*|non\s+riesco\s+a\s+concentr\w*|focus\s*(?:basso|scarso|calo|calato|debole|perso|difficile|altalenante)|perdo\s+(?:il\s+filo|la\s+concentraz\w*|subito\s+l\s*attenzione)|salto\s+da\s+una\s+cosa\s+all\s*altra|testa\s+altrove|mi\s+distraggo|poca\s+attenzione|non\s+(?:mi\s+)?riesc\w*\s+(?:a\s+|piu\s+a\s+)?pensar\w*|troppi\s+pensieri)\b/g,
+    baseScore: -1.35,
+    weight: 1.45,
+  },
+  {
+    dimension: 'focus',
+    pattern: /\b(focus\s*(?:zero|assente|esaurito|nullo)|zero\s+(?:focus|concentraz\w*|attenzione)|impossibile\s+concentr\w*|blocco\s+attentivo|completamente\s+distratt\w*|non\s+riesco\s+a\s+seguire\s+(?:niente|nulla))\b/g,
+    baseScore: -1.9,
+    weight: 1.6,
+  },
 ];
 
-// Explicit structured bullet prefix overrides (e.g., "Stress: molto alto", "Energia fisica: bassa")
+// Explicit structured bullet prefix overrides (e.g., "Stress: molto alto", "Focus: buono")
 const PREFIX_DIMENSION_MAP: Array<{ prefixRe: RegExp; dimension: SensationDimensionKey }> = [
   { prefixRe: /^(umor[ei]|stato\s+d['’]animo|animo)\b/i, dimension: 'umore' },
-  { prefixRe: /^(energia\s+mentale|focus|concentraz\w*|mente|lucidit\w*)\b/i, dimension: 'energia_mentale' },
+  { prefixRe: /^(focus|concentraz\w*|attenzion\w*)\b/i, dimension: 'focus' },
+  { prefixRe: /^(energia\s+mentale|mente|lucidit\w*)\b/i, dimension: 'energia_mentale' },
   { prefixRe: /^(energia\s+fisica|fisic\w*|corpo|sonno|stanch\w*\s+fisic\w*)\b/i, dimension: 'energia_fisica' },
   { prefixRe: /^(stress|tension[ei]|pressione|carico)\b/i, dimension: 'stress' },
   { prefixRe: /^(ansia|angosc\w*|preoccupaz\w*|agitaz\w*)\b/i, dimension: 'ansia' },
@@ -337,6 +380,7 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
     energia_fisica: { sum: 0, weight: 0 },
     stress: { sum: 0, weight: 0 },
     ansia: { sum: 0, weight: 0 },
+    focus: { sum: 0, weight: 0 },
   };
 
   const addEvidence = (dim: SensationDimensionKey, score: number, weight: number) => {
@@ -378,7 +422,7 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
       }
     }
 
-    // Fallback inside explicitly labeled bullet like "Ansia: ..." or "Energia mentale: ..."
+    // Fallback inside explicitly labeled bullet like "Ansia: ..." or "Focus: ..."
     if (!matchedInClause && explicitDimHint) {
       const colonIdx = clause.indexOf(':');
       const body = colonIdx >= 0 ? clause.slice(colonIdx + 1).trim() : clause;
@@ -467,6 +511,15 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
     }
   }
 
+  // 5. Soft correlation between Energia mentale <-> Focus / Concentrazione when one is missing
+  const hadExplicitMental = accum.energia_mentale.weight > 0;
+  const hadExplicitFocus = accum.focus.weight > 0;
+  if (hadExplicitMental && !hadExplicitFocus && result.energia_mentale !== undefined) {
+    result.focus = clampValenceScore(result.energia_mentale * 0.84 + colorScore * 0.16);
+  } else if (!hadExplicitMental && hadExplicitFocus && result.focus !== undefined) {
+    result.energia_mentale = clampValenceScore(result.focus * 0.84 + colorScore * 0.16);
+  }
+
   // Anthracite (-2 apathy/drained) and Red (-2 stress/anger) carry clear primary dimension meaning even in brief notes
   if (entry.color === 'anthracite') {
     if (result.energia_mentale === undefined) {
@@ -474,6 +527,9 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
     }
     if (result.energia_fisica === undefined) {
       result.energia_fisica = -1.85;
+    }
+    if (result.focus === undefined) {
+      result.focus = -1.85;
     }
   } else if (entry.color === 'red') {
     if (result.stress === undefined) {
@@ -485,4 +541,77 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
   }
 
   return result;
+}
+
+const DIMENSION_DESCRIPTORS: Record<
+  SensationDimensionKey,
+  {
+    area: string;
+    very_positive: string;
+    positive: string;
+    middle: string;
+    mild_negative: string;
+    negative: string;
+  }
+> = {
+  umore: {
+    area: 'Umore',
+    very_positive: 'Umore molto positivo e felice',
+    positive: 'Umore buono e sereno',
+    middle: 'Umore neutro ed equilibrato',
+    mild_negative: 'Umore un po’ giù',
+    negative: 'Umore basso e pesante',
+  },
+  energia_mentale: {
+    area: 'Energia mentale',
+    very_positive: 'Mente molto lucida e brillante',
+    positive: 'Buona energia mentale e chiarezza',
+    middle: 'Energia mentale nella norma',
+    mild_negative: 'Stanchezza mentale leggera',
+    negative: 'Mente scarica e affaticata',
+  },
+  energia_fisica: {
+    area: 'Energia fisica',
+    very_positive: 'Grande energia fisica e vitalità',
+    positive: 'Corpo riposato e in buona forma',
+    middle: 'Energia fisica nella norma',
+    mild_negative: 'Stanchezza fisica lieve',
+    negative: 'Spossatezza e poche forze fisiche',
+  },
+  stress: {
+    area: 'Stress',
+    very_positive: 'Zero stress e profonda calma',
+    positive: 'Stress basso e gestibile',
+    middle: 'Stress moderato / nella norma',
+    mild_negative: 'Stress o pressione in aumento',
+    negative: 'Stress alto e sovraccarico',
+  },
+  ansia: {
+    area: 'Ansia',
+    very_positive: 'Nessuna ansia e mente quieta',
+    positive: 'Ansia bassa e buon senso di calma',
+    middle: 'Lieve inquietudine controllabile',
+    mild_negative: 'Ansia presente o pensieri ricorrenti',
+    negative: 'Ansia forte o forte agitazione',
+  },
+  focus: {
+    area: 'Focus',
+    very_positive: 'Massima concentrazione e iper-focus',
+    positive: 'Buon focus e attenzione presente',
+    middle: 'Concentrazione nella norma',
+    mild_negative: 'Calo di focus o distrazione',
+    negative: 'Difficoltà forte a concentrarsi',
+  },
+};
+
+export function describeDimensionState(
+  dim: SensationDimensionKey,
+  score: number
+): { area: string; body: string } {
+  const cfg = DIMENSION_DESCRIPTORS[dim];
+  if (score >= 1.45) return { area: cfg.area, body: cfg.very_positive };
+  if (score >= 0.45) return { area: cfg.area, body: cfg.positive };
+  if (score >= -0.45) return { area: cfg.area, body: cfg.middle };
+  if (score >= -1.45) return { area: cfg.area, body: cfg.mild_negative };
+  return { area: cfg.area, body: cfg.negative };
 }

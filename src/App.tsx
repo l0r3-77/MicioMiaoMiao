@@ -5,6 +5,8 @@ import {
   Calendar,
   CalendarDays,
   CheckSquare,
+  Copy,
+  Image as ImageIcon,
   Mic,
   Pin,
   Plus,
@@ -73,6 +75,11 @@ import {
 import { NOTE_COLOR_LIST, NOTE_COLORS, VALID_NOTE_COLORS } from './utils/noteColors';
 import { CHIBI_CAT_MASCOTS } from './utils/nekoCatalog';
 import { fetchApiJsonWithRetry } from './utils/apiError';
+import {
+  buildDailyQuoteStickerPngBlob,
+  copyStickerPngToClipboard,
+  copyTextToClipboard,
+} from './utils/clipboardHelper';
 import { publishQuotaSnapshot } from './utils/quotaTracker';
 import { extractRemindersLocally } from './utils/reminderExtractor';
 import { applyThemeToDocument, subscribeSystemThemeChanges } from './utils/themeSystem';
@@ -1258,6 +1265,50 @@ export default function App() {
               <p className="mt-2 font-mono text-[11px] font-semibold text-[var(--app-accent-text)] tabular-nums">
                 {dailyNotes.reduce((acc, d) => acc + d.entries.length, 0)} appunti totali salvati
               </p>
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const formatted = dailyQuote.author
+                      ? `“${dailyQuote.text}” — ${dailyQuote.author}`
+                      : `“${dailyQuote.text}”`;
+                    const ok = await copyTextToClipboard(formatted);
+                    setToastMessage(
+                      ok ? 'Frase copiata negli appunti.' : 'Impossibile copiare la frase.'
+                    );
+                  }}
+                  title="Copia solo il testo della frase negli appunti"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-[var(--app-accent-soft-border)] bg-[var(--app-card)] px-2 py-1 text-[10.5px] font-semibold text-[var(--app-text-muted)] hover:border-[var(--app-accent)] hover:text-[var(--app-text)] transition-colors"
+                >
+                  <Copy className="h-3 w-3 text-[var(--app-accent)]" aria-hidden="true" />
+                  Copia frase
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const result = await copyStickerPngToClipboard(() =>
+                      buildDailyQuoteStickerPngBlob(
+                        companionNeko.src,
+                        dailyQuote.text,
+                        dailyQuote.author
+                      )
+                    );
+                    if (result === 'copied') {
+                      setToastMessage('Sticker copiato negli appunti.');
+                    } else if (result === 'downloaded') {
+                      setToastMessage('Sticker PNG salvato nei download.');
+                    } else {
+                      setToastMessage('Impossibile creare lo sticker immagine.');
+                    }
+                  }}
+                  title="Copia sticker immagine colorato con gatto e frase"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-[var(--app-accent-soft-border)] bg-[var(--app-card)] px-2 py-1 text-[10.5px] font-semibold text-[var(--app-text-muted)] hover:border-[var(--app-accent)] hover:text-[var(--app-text)] transition-colors"
+                >
+                  <ImageIcon className="h-3 w-3 text-[var(--app-accent)]" aria-hidden="true" />
+                  Copia sticker
+                </button>
+              </div>
             </div>
           </div>
         </div>

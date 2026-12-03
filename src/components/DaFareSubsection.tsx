@@ -10,6 +10,7 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
+  FileText,
   GripVertical,
   Loader2,
   Mic,
@@ -48,7 +49,13 @@ import {
   shouldCreateCustomNekoIcon,
   type CatEmoticonId,
 } from '../utils/catEmoticonLibrary';
-import { formatDuration, toISODate } from '../utils/dateUtils';
+import {
+  buildRepeatedISODates,
+  formatDuration,
+  formatItalianDateShort,
+  toISODate,
+  type DuplicateRepeatMode,
+} from '../utils/dateUtils';
 import type { LayoutSectionKey, SectionLayoutState } from '../utils/layoutPreferences';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
 import { fetchTranscribeWithDebug } from '../utils/transcribeDebugLog';
@@ -87,7 +94,7 @@ interface DaFareSubsectionProps {
   ) => void;
   onDuplicateTodoToOrganize: (
     sourceNote: DuplicateSourcePayload,
-    date: string,
+    dates: string | string[],
     phase: DayPhaseKey
   ) => void;
   onNotify: (msg: string) => void;
@@ -132,10 +139,12 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
   const [modalOrgDate, setModalOrgDate] = useState(() => toISODate(new Date()));
   const [modalOrgPhase, setModalOrgPhase] = useState<DayPhaseKey>('mattina');
 
-  // Duplicate Note Modal (to chosen Date & Phase)
+  // Duplicate Note Modal (to chosen Date, Phase & optional Repetitions)
   const [duplicateTodo, setDuplicateTodo] = useState<TodoNoteItem | null>(null);
   const [dupDate, setDupDate] = useState(() => toISODate(new Date()));
   const [dupPhase, setDupPhase] = useState<DayPhaseKey>('mattina');
+  const [dupRepeatMode, setDupRepeatMode] = useState<DuplicateRepeatMode>('none');
+  const [dupRepeatCount, setDupRepeatCount] = useState<number>(3);
 
   // Drag & Drop state (Desktop HTML5 + Touch Pointer): supports Move & Reorder (no merge)
   const [draggedTodoId, setDraggedTodoId] = useState<string | null>(null);
@@ -876,6 +885,14 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                         >
                           {item.text}
                         </span>
+                        {item.details?.trim() && (
+                          <span
+                            title="Contiene testo aggiuntivo"
+                            className="inline-flex items-center shrink-0 text-[var(--todo-accent)] opacity-85"
+                          >
+                            <FileText className="h-3 w-3" aria-label="Contiene testo aggiuntivo" />
+                          </span>
+                        )}
                       </button>
 
                       {hasReminder && (
@@ -907,6 +924,8 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                           setDuplicateTodo(item);
                           setDupDate(item.reminderDate || toISODate(new Date()));
                           setDupPhase('mattina');
+                          setDupRepeatMode('none');
+                          setDupRepeatCount(3);
                         }}
                         aria-label={`Duplica "${item.text}"`}
                         title="Duplica in data e fase"
@@ -1222,25 +1241,30 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
               />
             )}
 
-            {/* Edit Text & Extra Details (Salva updates text, details, reminder and auto-closes) */}
+            {/* Edit Text (larger) & Extra Details (smaller, visible only when opened) */}
             <div className="space-y-1.5">
-              <input
-                type="text"
-                value={modalTextDraft}
-                onChange={(e) => setModalTextDraft(e.target.value)}
-                aria-label="Titolo nota"
-                className="w-full min-h-[34px] rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-surface)] px-2.5 py-1 text-xs text-[var(--todo-text)] focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
-              />
               <label className="block">
                 <span className="block text-[10.5px] font-semibold text-[var(--todo-text-muted)] mb-1">
+                  Testo nota
+                </span>
+                <textarea
+                  rows={4}
+                  value={modalTextDraft}
+                  onChange={(e) => setModalTextDraft(e.target.value)}
+                  aria-label="Titolo nota"
+                  className="w-full rounded-xl border border-[var(--todo-card-border)] bg-[var(--todo-surface)] px-3 py-2 text-sm font-medium leading-snug text-[var(--todo-text)] focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[10px] font-medium text-[var(--todo-text-muted)] mb-0.5">
                   Testo aggiuntivo (visibile solo aprendo la nota)
                 </span>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={modalDetailsDraft}
                   onChange={(e) => setModalDetailsDraft(e.target.value)}
-                  placeholder="Aggiungi dettagli, note o promemoria..."
-                  className="w-full rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-surface)] px-2.5 py-1.5 text-xs text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
+                  placeholder="Dettagli o note extra..."
+                  className="w-full rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-surface)] px-2 py-1 text-[11px] text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
                 />
               </label>
               <button
@@ -1638,6 +1662,11 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!dupDate) return;
+                const targetDates = buildRepeatedISODates(
+                  dupDate,
+                  dupRepeatMode,
+                  dupRepeatCount
+                );
                 onDuplicateTodoToOrganize(
                   {
                     text: duplicateTodo.text,
@@ -1649,7 +1678,7 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                     reminderTime: duplicateTodo.reminderTime,
                     blockHint: duplicateTodo.block,
                   },
-                  dupDate,
+                  targetDates,
                   dupPhase
                 );
                 setDuplicateTodo(null);
@@ -1691,6 +1720,53 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-[var(--todo-card-border)] bg-[var(--todo-surface)] p-2 space-y-1.5">
+                <span className="block text-[10.5px] font-semibold text-[var(--todo-text-muted)]">
+                  Ripetizioni
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    aria-label="Frequenza ripetizione"
+                    value={dupRepeatMode}
+                    onChange={(e) => setDupRepeatMode(e.target.value as DuplicateRepeatMode)}
+                    className="min-h-[30px] rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-card)] px-2 py-1 text-[11px] font-medium text-[var(--todo-text)]"
+                  >
+                    <option value="none">Nessuna (1 sola)</option>
+                    <option value="daily">Ogni giorno</option>
+                    <option value="every_2_days">Ogni 2 giorni</option>
+                    <option value="weekly">Ogni settimana</option>
+                    <option value="monthly">Ogni mese</option>
+                  </select>
+                  {dupRepeatMode !== 'none' && (
+                    <label className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10.5px] text-[var(--todo-text-muted)] shrink-0">
+                        Volte:
+                      </span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={30}
+                        value={dupRepeatCount}
+                        onChange={(e) =>
+                          setDupRepeatCount(Math.max(2, Math.min(30, Number(e.target.value) || 2)))
+                        }
+                        className="w-full min-h-[30px] rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-card)] px-2 py-1 text-xs font-mono text-[var(--todo-text)] tabular-nums"
+                      />
+                    </label>
+                  )}
+                </div>
+                {dupRepeatMode !== 'none' && dupDate && (
+                  <p className="text-[10px] text-[var(--todo-text-muted)] leading-snug">
+                    Date:{' '}
+                    {buildRepeatedISODates(dupDate, dupRepeatMode, dupRepeatCount)
+                      .slice(0, 5)
+                      .map((d) => formatItalianDateShort(d))
+                      .join(', ')}
+                    {dupRepeatCount > 5 ? ` … (+${dupRepeatCount - 5})` : ''}
+                  </p>
+                )}
+              </div>
+
               <button
                 type="submit"
                 style={{
@@ -1700,7 +1776,11 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                 className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
               >
                 <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Conferma e duplica</span>
+                <span>
+                  {dupRepeatMode === 'none'
+                    ? 'Conferma e duplica'
+                    : `Duplica ${Math.max(2, Math.min(30, dupRepeatCount))} volte`}
+                </span>
               </button>
             </form>
           </div>

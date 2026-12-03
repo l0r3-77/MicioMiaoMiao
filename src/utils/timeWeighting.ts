@@ -84,17 +84,27 @@ export function computeDayColorBreakdown(entries: NoteEntry[]): DayColorBreakdow
     return { slices: [], backgroundCss: '', weightedScore: null };
   }
 
-  const weightMap = computeDayTimeWeightedMap(entries);
+  const sortedEntries = [...entries].sort((a, b) => compareExtendedDayTimes(a.time, b.time));
+  const weightMap = computeDayTimeWeightedMap(sortedEntries);
   const byColor = new Map<NoteColor, number>();
+  const chronologicalSegments: Array<{ color: NoteColor; hex: string; weight: number }> = [];
   let totalWeight = 0;
   let weightedScoreSum = 0;
 
-  for (const entry of entries) {
+  for (const entry of sortedEntries) {
     const safeColor: NoteColor = entry.color in NOTE_COLORS ? entry.color : 'amber';
+    const meta = NOTE_COLORS[safeColor];
     const w = weightMap.get(entry.id) ?? 1;
     byColor.set(safeColor, (byColor.get(safeColor) || 0) + w);
-    weightedScoreSum += NOTE_COLORS[safeColor].valenceScore * w;
+    weightedScoreSum += meta.valenceScore * w;
     totalWeight += w;
+
+    const prevSeg = chronologicalSegments[chronologicalSegments.length - 1];
+    if (prevSeg && prevSeg.color === safeColor) {
+      prevSeg.weight += w;
+    } else {
+      chronologicalSegments.push({ color: safeColor, hex: meta.hex, weight: w });
+    }
   }
 
   if (totalWeight <= 0) {
@@ -118,18 +128,20 @@ export function computeDayColorBreakdown(entries: NoteEntry[]): DayColorBreakdow
   slices.sort((a, b) => b.exactPct - a.exactPct);
 
   let backgroundCss = '';
-  if (slices.length === 1) {
-    backgroundCss = slices[0].hex;
-  } else if (slices.length > 1) {
+  if (chronologicalSegments.length === 1) {
+    backgroundCss = chronologicalSegments[0].hex;
+  } else if (chronologicalSegments.length > 1) {
     const stops: string[] = [];
     let cursor = 0;
-    slices.forEach((slice, idx) => {
-      const nextCursor = idx === slices.length - 1 ? 100 : Math.min(100, cursor + slice.exactPct);
-      stops.push(`${slice.hex} ${cursor.toFixed(2)}%`);
-      stops.push(`${slice.hex} ${nextCursor.toFixed(2)}%`);
+    chronologicalSegments.forEach((seg, idx) => {
+      const segPct = (seg.weight / totalWeight) * 100;
+      const nextCursor =
+        idx === chronologicalSegments.length - 1 ? 100 : Math.min(100, cursor + segPct);
+      stops.push(`${seg.hex} ${cursor.toFixed(2)}%`);
+      stops.push(`${seg.hex} ${nextCursor.toFixed(2)}%`);
       cursor = nextCursor;
     });
-    backgroundCss = `linear-gradient(135deg, ${stops.join(', ')})`;
+    backgroundCss = `linear-gradient(to right, ${stops.join(', ')})`;
   }
 
   return {

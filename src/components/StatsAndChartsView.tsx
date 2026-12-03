@@ -47,6 +47,7 @@ import {
 import {
   SENSATION_DIMENSIONS,
   analyzeEntrySensationDimensions,
+  describeDimensionState,
   type EntryDimensionScores,
   type SensationDimensionKey,
 } from '../utils/sensationDimensions';
@@ -109,6 +110,7 @@ const DEFAULT_ACTIVE_DIMENSIONS: Record<SensationDimensionKey, boolean> = {
   energia_fisica: true,
   stress: true,
   ansia: true,
+  focus: true,
 };
 
 interface PersistedStatsFilters {
@@ -181,6 +183,7 @@ function loadPersistedStatsFilters(todayISO: string): PersistedStatsFilters {
               typeof rawDims.energia_fisica === 'boolean' ? rawDims.energia_fisica : true,
             stress: typeof rawDims.stress === 'boolean' ? rawDims.stress : true,
             ansia: typeof rawDims.ansia === 'boolean' ? rawDims.ansia : true,
+            focus: typeof rawDims.focus === 'boolean' ? rawDims.focus : true,
           }
         : { ...DEFAULT_ACTIVE_DIMENSIONS };
 
@@ -272,10 +275,21 @@ function canonicalizeAreaName(rawPrefix: string): string {
     .replace(/[\u0300-\u036f]/g, '');
 
   if (/^bisogn/.test(lower)) return 'Bisogno';
-  if (/^umor/.test(lower)) return 'Umore';
-  if (/^stress/.test(lower) || /^tension/.test(lower) || /^ansia/.test(lower)) return 'Stress';
-  if (/^energi/.test(lower) || /^stanchezz/.test(lower)) return 'Energia';
+  if (/^umor/.test(lower) || /^stato\s+d/.test(lower) || /^animo/.test(lower)) return 'Umore';
+  if (/^ansia/.test(lower) || /^angosc/.test(lower) || /^preoccupaz/.test(lower) || /^agitaz/.test(lower)) {
+    return 'Ansia';
+  }
+  if (/^stress/.test(lower) || /^tension/.test(lower) || /^pression/.test(lower) || /^carico/.test(lower)) {
+    return 'Stress';
+  }
   if (/^focus/.test(lower) || /^concentraz/.test(lower) || /^attenzion/.test(lower)) return 'Focus';
+  if (/^energia\s+mental/.test(lower) || /^mente/.test(lower) || /^lucid/.test(lower)) {
+    return 'Energia mentale';
+  }
+  if (/^energia\s+fisic/.test(lower) || /^fisic/.test(lower) || /^corpo/.test(lower) || /^sonno/.test(lower) || /^stanch/.test(lower)) {
+    return 'Energia fisica';
+  }
+  if (/^energi/.test(lower)) return 'Energia';
   if (/^sensazion/.test(lower) || /^stato/.test(lower) || /^emozion/.test(lower)) return 'Sensazione';
 
   const trimmed = rawPrefix.trim();
@@ -863,10 +877,29 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     return usedColorStats[0] || null;
   }, [usedColorStats]);
 
-  // Time-of-day stats weighted by within-day duration & frequency
+  // Analyze all non-date-filtered entries across the 6 sensation dimensions (re-analyzes existing notes too)
+  const dimensionScoresByEntryId = useMemo(() => {
+    const map = new Map<string, EntryDimensionScores>();
+    for (const item of nonDateFilteredEntries) {
+      map.set(item.entry.id, analyzeEntrySensationDimensions(item.entry));
+    }
+    return map;
+  }, [nonDateFilteredEntries]);
+
+  // Time-of-day stats weighted by within-day duration & frequency, integrating 6-dimension analysis
   const dayPeriodStats = useMemo(() => {
     const periods: DayPeriod[] = ['mattina', 'pomeriggio', 'sera', 'notte'];
     const totalFlatWeight = flatEntries.reduce((acc, f) => acc + f.timeWeight, 0) || 1;
+    const dimAreaMap: Array<{ dim: SensationDimensionKey; label: string }> = [
+      { dim: 'umore', label: 'Umore' },
+      { dim: 'energia_mentale', label: 'Energia mentale' },
+      { dim: 'energia_fisica', label: 'Energia fisica' },
+      { dim: 'stress', label: 'Stress' },
+      { dim: 'ansia', label: 'Ansia' },
+      { dim: 'focus', label: 'Focus' },
+    ];
+    const coreDimensionLabels = new Set(dimAreaMap.map((d) => d.label));
+
     return periods.map((p) => {
       const items = flatEntries.filter((f) => f.period === p);
       const valenceWeights: Record<ColorValence, number> = {
@@ -902,10 +935,24 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           anthraciteCount++;
           anthraciteWeight += w;
         }
+
+        const dimScores = dimensionScoresByEntryId.get(item.entry.id);
+        for (const { dim, label } of dimAreaMap) {
+          const val = dimScores?.[dim];
+          if (typeof val === 'number') {
+            const prev = areaStatsMap.get(label) || { count: 0, weightSum: 0, scoreSum: 0 };
+            prev.count += 1;
+            prev.weightSum += w;
+            prev.scoreSum += val * w;
+            areaStatsMap.set(label, prev);
+          }
+        }
+
         for (const b of item.entry.bullets) {
           const clean = normalizeBulletText(b);
           if (!clean) continue;
           const { area } = splitSensationAreaAndBody(clean);
+          if (coreDimensionLabels.has(area) && dimScores) continue;
           const tone = classifySensationTone(clean, item.entry.color);
           const score = VALENCE_TO_SCORE[tone];
           const prev = areaStatsMap.get(area) || { count: 0, weightSum: 0, scoreSum: 0 };
@@ -926,7 +973,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
             b[1].scoreSum / (b[1].weightSum || 1) - a[1].scoreSum / (a[1].weightSum || 1)
           );
         })
-        .slice(0, 4)
+        .slice(0, 6)
         .map(([area, st]) => {
           const avgScore = st.scoreSum / (st.weightSum || st.count || 1);
           const valence = scoreToValence(avgScore);
@@ -955,7 +1002,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
         topAreas,
       };
     });
-  }, [flatEntries]);
+  }, [flatEntries, dimensionScoresByEntryId]);
 
   const busiestPeriod = useMemo(() => {
     return [...dayPeriodStats].sort((a, b) => b.weightSum - a.weightSum || b.count - a.count)[0];
@@ -1359,15 +1406,6 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     nonDateFilteredEntries,
   ]);
 
-  // Analyze all non-date-filtered entries across the 5 sensation dimensions
-  const dimensionScoresByEntryId = useMemo(() => {
-    const map = new Map<string, EntryDimensionScores>();
-    for (const item of nonDateFilteredEntries) {
-      map.set(item.entry.id, analyzeEntrySensationDimensions(item.entry));
-    }
-    return map;
-  }, [nonDateFilteredEntries]);
-
   const fiveDimensionsSummary = useMemo(() => {
     const sums: Record<SensationDimensionKey, { sum: number; weightTotal: number; count: number }> = {
       umore: { sum: 0, weightTotal: 0, count: 0 },
@@ -1375,6 +1413,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       energia_fisica: { sum: 0, weightTotal: 0, count: 0 },
       stress: { sum: 0, weightTotal: 0, count: 0 },
       ansia: { sum: 0, weightTotal: 0, count: 0 },
+      focus: { sum: 0, weightTotal: 0, count: 0 },
     };
     for (const item of flatEntries) {
       const scores = dimensionScoresByEntryId.get(item.entry.id);
@@ -1764,10 +1803,10 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
 
     for (const item of flatEntries) {
       const w = item.timeWeight;
-      for (const rawBullet of item.entry.bullets) {
-        const clean = normalizeBulletText(rawBullet);
-        if (!clean) continue;
-        const tone = classifySensationTone(clean, item.entry.color);
+      const coveredAreas = new Set<string>();
+      const dimScores = dimensionScoresByEntryId.get(item.entry.id);
+
+      const pushToneBucket = (tone: SensationTone) => {
         if (tone === 'very_positive') {
           veryPositiveCount++;
           veryPositiveWeight += w;
@@ -1784,9 +1823,60 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
           negativeCount++;
           negativeWeight += w;
         }
+      };
 
+      const areaToDimKey: Record<string, SensationDimensionKey> = {
+        Umore: 'umore',
+        'Energia mentale': 'energia_mentale',
+        'Energia fisica': 'energia_fisica',
+        Stress: 'stress',
+        Ansia: 'ansia',
+        Focus: 'focus',
+      };
+
+      for (const rawBullet of item.entry.bullets) {
+        const clean = normalizeBulletText(rawBullet);
+        if (!clean) continue;
         const { area, body } = splitSensationAreaAndBody(clean);
+        const mappedDim = areaToDimKey[area];
+        const dimScore = mappedDim ? dimScores?.[mappedDim] : undefined;
+        const tone =
+          typeof dimScore === 'number'
+            ? scoreToValence(dimScore)
+            : classifySensationTone(clean, item.entry.color);
+        coveredAreas.add(area);
+        pushToneBucket(tone);
         rawItems.push({ rawText: clean, area, body, tone, color: item.entry.color, weight: w });
+      }
+
+      // Complement with analyzed 6-dimension states (including Focus, Ansia, Energia, etc.)
+      // extracted from existing notes' transcripts/colors when not already present as explicit bullets.
+      if (dimScores) {
+        const dimOrder: SensationDimensionKey[] = [
+          'umore',
+          'energia_mentale',
+          'energia_fisica',
+          'stress',
+          'ansia',
+          'focus',
+        ];
+        for (const dimKey of dimOrder) {
+          const val = dimScores[dimKey];
+          if (typeof val !== 'number') continue;
+          const desc = describeDimensionState(dimKey, val);
+          if (coveredAreas.has(desc.area)) continue;
+          coveredAreas.add(desc.area);
+          const tone = scoreToValence(val);
+          pushToneBucket(tone);
+          rawItems.push({
+            rawText: `${desc.area}: ${desc.body}`,
+            area: desc.area,
+            body: desc.body,
+            tone,
+            color: item.entry.color,
+            weight: w,
+          });
+        }
       }
     }
 
@@ -1877,7 +1967,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       flatExportPhrases,
       colorCorrelations,
     };
-  }, [flatEntries, sensationToneFilter]);
+  }, [flatEntries, sensationToneFilter, dimensionScoresByEntryId]);
 
   const activeFiltersSummary = useMemo(() => {
     const parts: string[] = [];
@@ -1963,7 +2053,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
       filteredNotes: filteredNoteRows,
       chartSvgContainers: [
         { title: 'Andamento nel periodo', element: timelineChartRef.current },
-        { title: 'Andamento 5 sensazioni nel tempo', element: fiveDimensionsChartRef.current },
+        { title: 'Andamento 6 sensazioni nel tempo', element: fiveDimensionsChartRef.current },
         { title: 'Distribuzione valenza (+2 a -2)', element: colorsChartRef.current },
         { title: 'Orari e fasce', element: hourlyChartRef.current },
       ],
@@ -2588,13 +2678,13 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-bold text-[var(--app-text)]">
                   <Activity className="h-4 w-4 text-[var(--app-accent-text)]" aria-hidden="true" />
-                  Andamento 5 sensazioni nel tempo ({dateRange.label})
+                  Andamento 6 sensazioni nel tempo ({dateRange.label})
                 </h3>
                 <p className="text-[11px] sm:text-xs text-[var(--app-text-muted)] mt-0.5">
                   Basato sul colore dell&apos;appunto e sulle parole analizzate (+2 stato migliore · -2 carico critico)
                 </p>
               </div>
-              {activeCount < 5 && (
+              {activeCount < SENSATION_DIMENSIONS.length && (
                 <button
                   type="button"
                   onClick={() =>
@@ -2604,19 +2694,20 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                       energia_fisica: true,
                       stress: true,
                       ansia: true,
+                      focus: true,
                     })
                   }
                   className="min-h-[28px] rounded-lg border border-[var(--app-border)] bg-[var(--app-card-alt)] px-2.5 py-1 text-[11px] font-semibold text-[var(--app-text)] hover:border-[var(--app-accent-soft-border)] transition-colors whitespace-nowrap"
                 >
-                  Mostra tutte (5)
+                  Mostra tutte ({SENSATION_DIMENSIONS.length})
                 </button>
               )}
             </div>
 
-            {/* 5 In-Block Dimension Filter Toggles */}
+            {/* 6 In-Block Dimension Filter Toggles */}
             <div
               role="group"
-              aria-label="Filtra le 5 sensazioni sul grafico"
+              aria-label="Filtra le 6 sensazioni sul grafico"
               className="mt-3 flex flex-wrap items-center gap-1.5"
             >
               {fiveDimensionsSummary.map((dim) => {
@@ -2663,7 +2754,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
               {!fiveDimensionsGeometry.hasAnyPoint || activeCount === 0 ? (
                 <p className="py-8 text-center text-xs text-[var(--app-text-muted)]">
                   {activeCount === 0
-                    ? 'Seleziona almeno una delle 5 sensazioni sopra per visualizzare la linea.'
+                    ? 'Seleziona almeno una delle 6 sensazioni sopra per visualizzare la linea.'
                     : 'Servono appunti con descrizioni o sensazioni nel periodo per tracciare le linee.'}
                 </p>
               ) : (
@@ -2732,7 +2823,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                         viewBox={`0 0 ${fiveDimensionsGeometry.plotWidth} ${fiveDimensionsGeometry.height}`}
                         className="block"
                         role="img"
-                        aria-label="Grafico a linee dell'andamento di umore, energia mentale, energia fisica, stress e ansia"
+                        aria-label="Grafico a linee dell'andamento di umore, energia mentale, energia fisica, stress, ansia e focus"
                       >
                         {[2, 1, 0, -1, -2].map((s) => {
                           const ry = fiveDimensionsGeometry.scoreToY(s);
@@ -2925,7 +3016,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
             </div>
 
             <p className="mt-2.5 border-t border-[var(--app-divider)] pt-2 text-[10.5px] text-[var(--app-text-subtle)] leading-snug">
-              Umore, Energia mentale &amp; fisica: +2 ottimo · -2 scarico/giù. Stress &amp; Ansia: +2 calmo/assente · -2 intenso/alto.
+              Umore, Energia mentale, Energia fisica &amp; Focus: +2 ottimo · -2 scarico/distratto. Stress &amp; Ansia: +2 calmo/assente · -2 intenso/alto.
             </p>
           </section>
         );

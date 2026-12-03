@@ -11,6 +11,7 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
+  FileText,
   GripVertical,
   LayoutGrid,
   ListTodo,
@@ -54,10 +55,12 @@ import {
 } from '../utils/catEmoticonLibrary';
 import {
   addDaysISO,
+  buildRepeatedISODates,
   formatDuration,
   formatItalianDateShort,
   formatItalianWeekdayShort,
   toISODate,
+  type DuplicateRepeatMode,
 } from '../utils/dateUtils';
 import type { LayoutSectionKey, SectionLayoutState } from '../utils/layoutPreferences';
 import { fetchApiJsonWithRetry } from '../utils/apiError';
@@ -107,7 +110,7 @@ interface OrganizzaSubsectionProps {
   ) => void;
   onDuplicateOrganizeItem: (
     sourceNote: DuplicateSourcePayload,
-    date: string,
+    dates: string | string[],
     phase: DayPhaseKey
   ) => void;
   onNotify: (msg: string) => void;
@@ -138,10 +141,12 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
   const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('daily');
   const [copiedDayIso, setCopiedDayIso] = useState<string | null>(null);
 
-  // Duplicate Note Modal (choose target date & phase)
+  // Duplicate Note Modal (choose target date, phase & optional repetitions)
   const [duplicateOrgItem, setDuplicateOrgItem] = useState<OrganizeNoteItem | null>(null);
   const [dupDate, setDupDate] = useState<string>(() => todayIso);
   const [dupPhase, setDupPhase] = useState<DayPhaseKey>('mattina');
+  const [dupRepeatMode, setDupRepeatMode] = useState<DuplicateRepeatMode>('none');
+  const [dupRepeatCount, setDupRepeatCount] = useState<number>(3);
 
   // Compact New Note Modal (triggered by tapping a day phase or "+ Nuova nota")
   const [newModalOpen, setNewModalOpen] = useState(false);
@@ -1218,6 +1223,14 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                                       </button>
 
                                       <div className="flex items-center gap-0.5 shrink-0 mt-[1px]">
+                                        {item.details?.trim() && (
+                                          <span
+                                            title="Contiene testo aggiuntivo"
+                                            className="inline-flex items-center justify-center text-[var(--todo-accent)] opacity-85"
+                                          >
+                                            <FileText className="h-2.5 w-2.5" aria-label="Contiene testo aggiuntivo" />
+                                          </span>
+                                        )}
                                         {hasReminder && (
                                           <a
                                             href={buildGoogleCalendarUrl({
@@ -1246,6 +1259,8 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                                             setDuplicateOrgItem(item);
                                             setDupDate(item.date);
                                             setDupPhase(item.phase);
+                                            setDupRepeatMode('none');
+                                            setDupRepeatCount(3);
                                           }}
                                           aria-label={`Duplica "${item.text}"`}
                                           title="Duplica in data e fase"
@@ -1574,6 +1589,14 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                                         >
                                           {item.text}
                                         </span>
+                                        {item.details?.trim() && (
+                                          <span
+                                            title="Contiene testo aggiuntivo"
+                                            className="inline-flex items-center shrink-0 text-[var(--todo-accent)] opacity-85"
+                                          >
+                                            <FileText className="h-3 w-3" aria-label="Contiene testo aggiuntivo" />
+                                          </span>
+                                        )}
                                       </button>
 
                                       {hasReminder && (
@@ -1605,6 +1628,8 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                                           setDuplicateOrgItem(item);
                                           setDupDate(item.date);
                                           setDupPhase(item.phase);
+                                          setDupRepeatMode('none');
+                                          setDupRepeatCount(3);
                                         }}
                                         aria-label={`Duplica "${item.text}"`}
                                         title="Duplica in data e fase"
@@ -1821,24 +1846,34 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
               <div className="space-y-2">
                 {!isRecording ? (
                   <form onSubmit={handleSaveWrittenNewNote} className="space-y-2">
-                    <textarea
-                      rows={2}
-                      value={newModalText}
-                      onChange={(e) => {
-                        setNewModalText(e.target.value);
-                        if (newModalError) setNewModalError(null);
-                      }}
-                      placeholder="Scrivi nota..."
-                      className="w-full rounded-xl border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] p-2 text-xs text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
-                    />
-                    <textarea
-                      rows={2}
-                      value={newModalDetails}
-                      onChange={(e) => setNewModalDetails(e.target.value)}
-                      placeholder="Testo aggiuntivo facoltativo (visibile solo aprendo la nota)..."
-                      aria-label="Testo aggiuntivo facoltativo"
-                      className="w-full rounded-xl border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] p-2 text-xs text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
-                    />
+                    <label className="block">
+                      <span className="block text-[10.5px] font-semibold text-[var(--todo-text-muted)] mb-1">
+                        Testo nota
+                      </span>
+                      <textarea
+                        rows={4}
+                        value={newModalText}
+                        onChange={(e) => {
+                          setNewModalText(e.target.value);
+                          if (newModalError) setNewModalError(null);
+                        }}
+                        placeholder="Scrivi nota..."
+                        className="w-full rounded-xl border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] px-3 py-2 text-sm font-medium leading-snug text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[10px] font-medium text-[var(--todo-text-muted)] mb-0.5">
+                        Testo aggiuntivo (visibile solo aprendo la nota)
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={newModalDetails}
+                        onChange={(e) => setNewModalDetails(e.target.value)}
+                        placeholder="Dettagli extra facoltativi..."
+                        aria-label="Testo aggiuntivo facoltativo"
+                        className="w-full rounded-lg border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] px-2 py-1 text-[11px] text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
+                      />
+                    </label>
 
                     {/* Optional Reminder Toggle in New Note Modal */}
                     <div className="rounded-xl border border-[var(--todo-note-border)] bg-[var(--todo-surface)] px-2 py-1.5 space-y-1.5">
@@ -2128,23 +2163,28 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
               }}
               className="space-y-1.5"
             >
-              <input
-                type="text"
-                value={editDraftText}
-                onChange={(e) => setEditDraftText(e.target.value)}
-                aria-label="Titolo nota"
-                className="w-full min-h-[34px] rounded-lg border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] px-2.5 py-1 text-xs text-[var(--todo-text)] focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
-              />
               <label className="block">
                 <span className="block text-[10.5px] font-semibold text-[var(--todo-text-muted)] mb-1">
+                  Testo nota
+                </span>
+                <textarea
+                  rows={4}
+                  value={editDraftText}
+                  onChange={(e) => setEditDraftText(e.target.value)}
+                  aria-label="Titolo nota"
+                  className="w-full rounded-xl border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] px-3 py-2 text-sm font-medium leading-snug text-[var(--todo-text)] focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[10px] font-medium text-[var(--todo-text-muted)] mb-0.5">
                   Testo aggiuntivo (visibile solo aprendo la nota)
                 </span>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={editDraftDetails}
                   onChange={(e) => setEditDraftDetails(e.target.value)}
-                  placeholder="Aggiungi dettagli, note o promemoria..."
-                  className="w-full rounded-lg border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] px-2.5 py-1.5 text-xs text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
+                  placeholder="Dettagli o note extra..."
+                  className="w-full rounded-lg border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] px-2 py-1 text-[11px] text-[var(--todo-text)] placeholder:text-[var(--todo-text-muted)]/60 focus:border-[var(--todo-accent)] focus:bg-[var(--todo-card)] focus:outline-none"
                 />
               </label>
               <button
@@ -2459,6 +2499,11 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!dupDate) return;
+                const targetDates = buildRepeatedISODates(
+                  dupDate,
+                  dupRepeatMode,
+                  dupRepeatCount
+                );
                 onDuplicateOrganizeItem(
                   {
                     text: duplicateOrgItem.text,
@@ -2469,7 +2514,7 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                     reminderDate: duplicateOrgItem.reminderDate,
                     reminderTime: duplicateOrgItem.reminderTime,
                   },
-                  dupDate,
+                  targetDates,
                   dupPhase
                 );
                 setDuplicateOrgItem(null);
@@ -2511,6 +2556,53 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-[var(--todo-note-border)] bg-[var(--todo-surface)] p-2 space-y-1.5">
+                <span className="block text-[10.5px] font-semibold text-[var(--todo-text-muted)]">
+                  Ripetizioni
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    aria-label="Frequenza ripetizione"
+                    value={dupRepeatMode}
+                    onChange={(e) => setDupRepeatMode(e.target.value as DuplicateRepeatMode)}
+                    className="min-h-[30px] rounded-lg border border-[var(--todo-chip-border)] bg-[var(--todo-card)] px-2 py-1 text-[11px] font-medium text-[var(--todo-text)]"
+                  >
+                    <option value="none">Nessuna (1 sola)</option>
+                    <option value="daily">Ogni giorno</option>
+                    <option value="every_2_days">Ogni 2 giorni</option>
+                    <option value="weekly">Ogni settimana</option>
+                    <option value="monthly">Ogni mese</option>
+                  </select>
+                  {dupRepeatMode !== 'none' && (
+                    <label className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10.5px] text-[var(--todo-text-muted)] shrink-0">
+                        Volte:
+                      </span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={30}
+                        value={dupRepeatCount}
+                        onChange={(e) =>
+                          setDupRepeatCount(Math.max(2, Math.min(30, Number(e.target.value) || 2)))
+                        }
+                        className="w-full min-h-[30px] rounded-lg border border-[var(--todo-chip-border)] bg-[var(--todo-card)] px-2 py-1 text-xs font-mono text-[var(--todo-text)] tabular-nums"
+                      />
+                    </label>
+                  )}
+                </div>
+                {dupRepeatMode !== 'none' && dupDate && (
+                  <p className="text-[10px] text-[var(--todo-text-muted)] leading-snug">
+                    Date:{' '}
+                    {buildRepeatedISODates(dupDate, dupRepeatMode, dupRepeatCount)
+                      .slice(0, 5)
+                      .map((d) => formatItalianDateShort(d))
+                      .join(', ')}
+                    {dupRepeatCount > 5 ? ` … (+${dupRepeatCount - 5})` : ''}
+                  </p>
+                )}
+              </div>
+
               <button
                 type="submit"
                 style={{
@@ -2520,7 +2612,11 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                 className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
               >
                 <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Conferma e duplica</span>
+                <span>
+                  {dupRepeatMode === 'none'
+                    ? 'Conferma e duplica'
+                    : `Duplica ${Math.max(2, Math.min(30, dupRepeatCount))} volte`}
+                </span>
               </button>
             </form>
           </div>

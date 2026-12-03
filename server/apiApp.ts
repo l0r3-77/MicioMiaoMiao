@@ -2011,12 +2011,14 @@ ${numberedLines.slice(0, 6000)}
             () =>
               ai.models.generateContent({
                 model: cfg.model,
-                contents: `Crea un'icona SVG vettoriale kawaii in stile "gatto neko" per questo appunto: "${clean}".
-L'icona sarà disegnata su viewBox="0 0 36 36" con al massimo 7 forme geometriche semplici (rect, circle, ellipse, path, line, polygon).
-REGOLE VISIVE:
-1. L'oggetto, strumento, vestito, animale o concetto principale del testo DEVE essere grande, ben riconoscibile ed evidente (~70-85% del viewBox tra coordinate x:4..32, y:4..32).
-2. Usa contorni nitidi (#1E1B24, strokeWidth 1.3-1.8) e colori allegri saturi/pastello (es. #38BDF8, #F472B6, #FBBF24, #34D399, #A78BFA, #FB923C, #EF4444, #FFFFFF).
-3. Non disegnare tu il gattino piccolo d'angolo: verrà aggiunto automaticamente da "nekoCorner" ("bottom-right", "top-left", "top-right" oppure "ears-top"). Scegli il "nekoCorner" che non copre i dettagli principali dell'oggetto.
+                contents: `Crea un'icona SVG vettoriale in stile ANIME / KAWAII giapponese (tema "gatto neko") per questo appunto: "${clean}".
+L'icona sarà disegnata su viewBox="0 0 36 36" con massimo 12 forme vettoriali pulite (rect, circle, ellipse, path, line, polygon).
+REGOLE VISIVE & STILE ANIME:
+1. L'oggetto, attività, strumento, vestito, cibo o concetto principale del testo DEVE essere subito riconoscibile, espressivo e grande (~70-85% del viewBox tra coordinate x:3..33, y:3..33), con proporzioni da icona anime/chibi curata e dettagli ben disegnati (riflessi, pieghe o ombre pulite).
+2. TEMA GATTO NEKO NATURALE (SCEGLI LA SOLUZIONE MIGLIORE, NON FORZARE):
+   - Opzione A (trasformazione neko integrata, preferita quando rende l'icona adorabile e coerente): disegna l'oggetto stesso con orecchie da gatto, baffetti, zampina, codina o visino chibi kawaii integrati nell'oggetto oppure un gattino anime che interagisce con l'oggetto — in questo caso imposta "nekoCorner": "none".
+   - Opzione B (oggetto anime puro senza gatto se l'oggetto funziona meglio pulito, o con mini badge): disegna l'oggetto anime pulitissimo e scegli "nekoCorner": "none" (se non serve un gattino aggiunto), oppure "ears-top" / "bottom-right" / "top-left" / "top-right" solo se ci sta bene e non copre l'oggetto.
+3. Usa contorni anime netti (#1E1B24, strokeWidth 1.2-1.8) e colori anime vibranti/pastello armoniosi (es. #38BDF8, #F472B6, #FBBF24, #34D399, #A78BFA, #FB923C, #EF4444, #FEF3C7, #FFFFFF).
 4. "label": nome breve in italiano (1-3 parole, es. "Chitarra", "Aspirapolvere", "Passaporto").
 5. "keywordTokens": 2-5 parole chiave italiane significative ricavate dal testo (minuscolo).`,
                 config: {
@@ -2033,7 +2035,7 @@ REGOLE VISIVE:
                       },
                       nekoCorner: {
                         type: Type.STRING,
-                        enum: ['bottom-right', 'top-left', 'top-right', 'ears-top'],
+                        enum: ['none', 'ears-top', 'bottom-right', 'top-left', 'top-right'],
                       },
                       shapes: {
                         type: Type.ARRAY,
@@ -2085,7 +2087,7 @@ REGOLE VISIVE:
               shapes?: unknown;
             }>(response.text ?? '{}') || {};
 
-          const rawShapes = Array.isArray(parsed.shapes) ? parsed.shapes.slice(0, 10) : [];
+          const rawShapes = Array.isArray(parsed.shapes) ? parsed.shapes.slice(0, 12) : [];
           const cleanShapes = rawShapes
             .map((s) => (s && typeof s === 'object' ? sanitizeShape(s as Record<string, unknown>) : null))
             .filter((s): s is NonNullable<typeof s> => s !== null);
@@ -2104,9 +2106,10 @@ REGOLE VISIVE:
           const nekoCorner =
             parsed.nekoCorner === 'top-left' ||
             parsed.nekoCorner === 'top-right' ||
-            parsed.nekoCorner === 'ears-top'
+            parsed.nekoCorner === 'ears-top' ||
+            parsed.nekoCorner === 'none'
               ? parsed.nekoCorner
-              : 'bottom-right';
+              : 'none';
 
           recordSuccessfulGeminiUsage();
           return res.json({
