@@ -8,6 +8,16 @@ export type NoteColor =
 
 export type AgendaViewMode = 'day' | 'week' | 'month';
 
+export type SensationDimensionKey =
+  | 'umore'
+  | 'energia_mentale'
+  | 'energia_fisica'
+  | 'stress'
+  | 'ansia'
+  | 'focus';
+
+export type EntryDimensionScores = Partial<Record<SensationDimensionKey, number>>;
+
 export interface AudioMetadata {
   recordedAt: string;
   durationSeconds: number;
@@ -21,6 +31,7 @@ export interface NoteEntry {
   time: string; // HH:MM
   transcript: string;
   bullets: string[]; // Sintesi automatica su stati d'animo, stress, focus e sensazioni
+  dimensionScores?: EntryDimensionScores; // Punteggi 6 sensazioni (-2..+2, anche intermedi) da AI o modificati manualmente
   reminders?: string[]; // Frasi estratte automaticamente con cose fondamentali da ricordare
   color: NoteColor; // Colore evidenziatore (assegnato automaticamente dall'AI o modificato manualmente)
   source: 'voice' | 'text';

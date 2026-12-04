@@ -40,7 +40,6 @@ import {
   NEGATIVE_SPLIT_GRADIENT,
   NOTE_COLOR_LIST,
   NOTE_COLORS,
-  VALID_NOTE_COLORS,
   getValenceBackground,
   type ColorValence,
 } from '../utils/noteColors';
@@ -51,6 +50,10 @@ import {
   type EntryDimensionScores,
   type SensationDimensionKey,
 } from '../utils/sensationDimensions';
+import {
+  sessionUiState,
+  type SessionStatsFiltersState,
+} from '../utils/sessionUiState';
 import { computeDayTimeWeightedMap } from '../utils/timeWeighting';
 import { CHIBI_CAT_MASCOTS, getNekoForDate } from '../utils/nekoCatalog';
 import { CatIllustration } from './CatIllustration';
@@ -79,31 +82,7 @@ interface StatsPreferences {
 }
 
 const PREFS_STORAGE_KEY = 'agendavoce_stats_prefs_v2';
-const STATS_FILTERS_STORAGE_KEY = 'miciomiao_stats_filters_v1';
 
-const VALID_STATS_PERIODS: ReadonlyArray<StatsPeriod> = [
-  'single_day',
-  '7d',
-  '30d',
-  'month',
-  'all',
-  'custom',
-];
-const VALID_DAY_PERIODS: ReadonlyArray<DayPeriod | 'all'> = [
-  'all',
-  'mattina',
-  'pomeriggio',
-  'sera',
-  'notte',
-];
-const VALID_TONE_FILTERS: ReadonlyArray<SensationTone | 'all'> = [
-  'all',
-  'very_positive',
-  'positive',
-  'middle',
-  'mild_negative',
-  'negative',
-];
 const DEFAULT_ACTIVE_DIMENSIONS: Record<SensationDimensionKey, boolean> = {
   umore: true,
   energia_mentale: true,
@@ -113,24 +92,15 @@ const DEFAULT_ACTIVE_DIMENSIONS: Record<SensationDimensionKey, boolean> = {
   focus: true,
 };
 
-interface PersistedStatsFilters {
-  periodFilter: StatsPeriod;
-  singleDayDate: string;
-  customStartDate: string;
-  customEndDate: string;
-  selectedColors: NoteColor[];
-  dayPeriodFilter: DayPeriod | 'all';
-  keywordFilter: string;
-  sensationToneFilter: SensationTone | 'all';
-  activeDimensions: Record<SensationDimensionKey, boolean>;
-}
-
-function isValidIsoDate(val: unknown): val is string {
-  return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
-}
-
-function loadPersistedStatsFilters(todayISO: string): PersistedStatsFilters {
-  const defaults: PersistedStatsFilters = {
+function getInitialSessionStatsFilters(todayISO: string): SessionStatsFiltersState {
+  if (sessionUiState.statsFilters) {
+    return {
+      ...sessionUiState.statsFilters,
+      selectedColors: [...sessionUiState.statsFilters.selectedColors],
+      activeDimensions: { ...sessionUiState.statsFilters.activeDimensions },
+    };
+  }
+  return {
     periodFilter: '30d',
     singleDayDate: getAgendaDefaultDateISO(),
     customStartDate: addDaysISO(todayISO, -13),
@@ -141,66 +111,6 @@ function loadPersistedStatsFilters(todayISO: string): PersistedStatsFilters {
     sensationToneFilter: 'all',
     activeDimensions: { ...DEFAULT_ACTIVE_DIMENSIONS },
   };
-  try {
-    const raw = localStorage.getItem(STATS_FILTERS_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<PersistedStatsFilters>;
-    if (!parsed || typeof parsed !== 'object') return defaults;
-
-    const periodFilter: StatsPeriod = VALID_STATS_PERIODS.includes(parsed.periodFilter as StatsPeriod)
-      ? (parsed.periodFilter as StatsPeriod)
-      : defaults.periodFilter;
-    const singleDayDate = isValidIsoDate(parsed.singleDayDate)
-      ? parsed.singleDayDate
-      : defaults.singleDayDate;
-    const customStartDate = isValidIsoDate(parsed.customStartDate)
-      ? parsed.customStartDate
-      : defaults.customStartDate;
-    const customEndDate = isValidIsoDate(parsed.customEndDate)
-      ? parsed.customEndDate
-      : defaults.customEndDate;
-    const selectedColors = Array.isArray(parsed.selectedColors)
-      ? parsed.selectedColors.filter((c): c is NoteColor => VALID_NOTE_COLORS.includes(c as NoteColor))
-      : defaults.selectedColors;
-    const dayPeriodFilter = VALID_DAY_PERIODS.includes(parsed.dayPeriodFilter as DayPeriod | 'all')
-      ? (parsed.dayPeriodFilter as DayPeriod | 'all')
-      : defaults.dayPeriodFilter;
-    const keywordFilter =
-      typeof parsed.keywordFilter === 'string' ? parsed.keywordFilter : defaults.keywordFilter;
-    const sensationToneFilter = VALID_TONE_FILTERS.includes(
-      parsed.sensationToneFilter as SensationTone | 'all'
-    )
-      ? (parsed.sensationToneFilter as SensationTone | 'all')
-      : defaults.sensationToneFilter;
-    const rawDims = parsed.activeDimensions;
-    const activeDimensions: Record<SensationDimensionKey, boolean> =
-      rawDims && typeof rawDims === 'object'
-        ? {
-            umore: typeof rawDims.umore === 'boolean' ? rawDims.umore : true,
-            energia_mentale:
-              typeof rawDims.energia_mentale === 'boolean' ? rawDims.energia_mentale : true,
-            energia_fisica:
-              typeof rawDims.energia_fisica === 'boolean' ? rawDims.energia_fisica : true,
-            stress: typeof rawDims.stress === 'boolean' ? rawDims.stress : true,
-            ansia: typeof rawDims.ansia === 'boolean' ? rawDims.ansia : true,
-            focus: typeof rawDims.focus === 'boolean' ? rawDims.focus : true,
-          }
-        : { ...DEFAULT_ACTIVE_DIMENSIONS };
-
-    return {
-      periodFilter,
-      singleDayDate,
-      customStartDate,
-      customEndDate,
-      selectedColors,
-      dayPeriodFilter,
-      keywordFilter,
-      sensationToneFilter,
-      activeDimensions,
-    };
-  } catch {
-    return defaults;
-  }
 }
 
 const DEFAULT_PREFS: StatsPreferences = {
@@ -544,7 +454,9 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
 }) => {
   const todayISO = toISODate(new Date());
 
-  const [initialFilters] = useState<PersistedStatsFilters>(() => loadPersistedStatsFilters(todayISO));
+  const [initialFilters] = useState<SessionStatsFiltersState>(() =>
+    getInitialSessionStatsFilters(todayISO)
+  );
   const [prefs, setPrefs] = useState<StatsPreferences>(loadPreferences);
   const [periodFilter, setPeriodFilter] = useState<StatsPeriod>(initialFilters.periodFilter);
   const [singleDayDate, setSingleDayDate] = useState<string>(initialFilters.singleDayDate);
@@ -571,6 +483,15 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
   const fiveDimensionsChartRef = useRef<HTMLDivElement | null>(null);
   const fiveDimScrollRef = useRef<HTMLDivElement | null>(null);
   const fiveDimSnapPendingRef = useRef(true);
+  const programmaticScrollLockRef = useRef<{
+    fiveDim: boolean;
+    timeline: boolean;
+    valenceBars: boolean;
+  }>({
+    fiveDim: false,
+    timeline: false,
+    valenceBars: false,
+  });
   const colorsChartRef = useRef<HTMLDivElement | null>(null);
   const hourlyChartRef = useRef<HTMLDivElement | null>(null);
 
@@ -583,22 +504,17 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
   }, [prefs]);
 
   useEffect(() => {
-    try {
-      const payload: PersistedStatsFilters = {
-        periodFilter,
-        singleDayDate,
-        customStartDate,
-        customEndDate,
-        selectedColors,
-        dayPeriodFilter,
-        keywordFilter,
-        sensationToneFilter,
-        activeDimensions,
-      };
-      localStorage.setItem(STATS_FILTERS_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore storage errors
-    }
+    sessionUiState.statsFilters = {
+      periodFilter,
+      singleDayDate,
+      customStartDate,
+      customEndDate,
+      selectedColors: [...selectedColors],
+      dayPeriodFilter,
+      keywordFilter,
+      sensationToneFilter,
+      activeDimensions: { ...activeDimensions },
+    };
   }, [
     periodFilter,
     singleDayDate,
@@ -1710,45 +1626,55 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     dimensionScoresByEntryId,
   ]);
 
-  // Auto-scroll timeline horizontally to rightmost (current/most recent days or latest hours) whenever filters or mode change
+  // Preserve manual horizontal chart scroll across filter changes and section switches;
+  // only snap to rightmost (latest days/hours) before the user manually pans during this session.
   useLayoutEffect(() => {
-    fiveDimSnapPendingRef.current = true;
-    const snapFiveDimRight = () => {
-      const el = fiveDimScrollRef.current;
-      if (el && el.scrollWidth > el.clientWidth) {
-        el.scrollLeft = el.scrollWidth - el.clientWidth;
+    const applyScrollTarget = (
+      key: 'fiveDim' | 'timeline' | 'valenceBars',
+      el: HTMLDivElement | null,
+      fallbackRight: boolean
+    ) => {
+      if (!el) return;
+      const maxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const hasManual = sessionUiState.statsChartHasManualScroll[key];
+      const savedLeft = sessionUiState.statsChartScrollLeft[key];
+      let nextLeft: number | null = null;
+      if (hasManual && savedLeft !== null) {
+        nextLeft = Math.max(0, Math.min(savedLeft, maxLeft));
+      } else if (fallbackRight && maxLeft > 0) {
+        nextLeft = maxLeft;
+      }
+      if (nextLeft !== null) {
+        programmaticScrollLockRef.current[key] = true;
+        el.scrollLeft = nextLeft;
+        window.requestAnimationFrame(() => {
+          programmaticScrollLockRef.current[key] = false;
+        });
       }
     };
-    const scrollChartsToLatest = () => {
-      if (periodFilter !== 'single_day') {
-        if (timelineScrollRef.current) {
-          const el = timelineScrollRef.current;
-          if (el.scrollWidth > el.clientWidth) {
-            el.scrollLeft = el.scrollWidth - el.clientWidth;
-          }
-        }
-        if (valenceBarsScrollRef.current) {
-          const el = valenceBarsScrollRef.current;
-          if (el.scrollWidth > el.clientWidth) {
-            el.scrollLeft = el.scrollWidth - el.clientWidth;
-          }
-        }
-      }
-      snapFiveDimRight();
+
+    fiveDimSnapPendingRef.current = !sessionUiState.statsChartHasManualScroll.fiveDim;
+
+    const syncChartsHorizontalScroll = () => {
+      const allowRightSnap = periodFilter !== 'single_day';
+      applyScrollTarget('timeline', timelineScrollRef.current, allowRightSnap);
+      applyScrollTarget('valenceBars', valenceBarsScrollRef.current, allowRightSnap);
+      applyScrollTarget('fiveDim', fiveDimScrollRef.current, true);
     };
-    scrollChartsToLatest();
-    const rafId = window.requestAnimationFrame(scrollChartsToLatest);
-    const tId1 = window.setTimeout(scrollChartsToLatest, 60);
+
+    syncChartsHorizontalScroll();
+    const rafId = window.requestAnimationFrame(syncChartsHorizontalScroll);
+    const tId1 = window.setTimeout(syncChartsHorizontalScroll, 60);
     const tId2 = window.setTimeout(() => {
-      scrollChartsToLatest();
+      syncChartsHorizontalScroll();
       fiveDimSnapPendingRef.current = false;
     }, 240);
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && fiveDimScrollRef.current) {
       ro = new ResizeObserver(() => {
-        if (fiveDimSnapPendingRef.current) {
-          snapFiveDimRight();
+        if (fiveDimSnapPendingRef.current || sessionUiState.statsChartHasManualScroll.fiveDim) {
+          applyScrollTarget('fiveDim', fiveDimScrollRef.current, true);
         }
       });
       ro.observe(fiveDimScrollRef.current);
@@ -1768,6 +1694,7 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     selectedColors,
     dayPeriodFilter,
     keywordFilter,
+    sensationToneFilter,
     activeDimensions,
     prefs.timelineChartType,
     timelineBuckets.length,
@@ -2316,7 +2243,24 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                     </div>
 
                     {/* Horizontally scrollable chart plot */}
-                    <div ref={timelineScrollRef} className="flex-1 min-w-0 overflow-x-auto">
+                    <div
+                      ref={timelineScrollRef}
+                      onPointerDown={() => {
+                        sessionUiState.statsChartHasManualScroll.timeline = true;
+                      }}
+                      onTouchStart={() => {
+                        sessionUiState.statsChartHasManualScroll.timeline = true;
+                      }}
+                      onWheel={() => {
+                        sessionUiState.statsChartHasManualScroll.timeline = true;
+                      }}
+                      onScroll={(e) => {
+                        if (programmaticScrollLockRef.current.timeline) return;
+                        sessionUiState.statsChartHasManualScroll.timeline = true;
+                        sessionUiState.statsChartScrollLeft.timeline = e.currentTarget.scrollLeft;
+                      }}
+                      className="flex-1 min-w-0 overflow-x-auto"
+                    >
                       <svg
                         width={lineChartGeometry.plotWidth}
                         height={lineChartGeometry.height}
@@ -2531,6 +2475,20 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
               ) : (
                 <div
                   ref={valenceBarsScrollRef}
+                  onPointerDown={() => {
+                    sessionUiState.statsChartHasManualScroll.valenceBars = true;
+                  }}
+                  onTouchStart={() => {
+                    sessionUiState.statsChartHasManualScroll.valenceBars = true;
+                  }}
+                  onWheel={() => {
+                    sessionUiState.statsChartHasManualScroll.valenceBars = true;
+                  }}
+                  onScroll={(e) => {
+                    if (programmaticScrollLockRef.current.valenceBars) return;
+                    sessionUiState.statsChartHasManualScroll.valenceBars = true;
+                    sessionUiState.statsChartScrollLeft.valenceBars = e.currentTarget.scrollLeft;
+                  }}
                   className="flex items-end gap-1.5 overflow-x-auto pb-2 min-h-[156px]"
                 >
                   {activeTimelineItems.map((bucket) => {
@@ -2808,12 +2766,21 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
                       ref={fiveDimScrollRef}
                       onPointerDown={() => {
                         fiveDimSnapPendingRef.current = false;
+                        sessionUiState.statsChartHasManualScroll.fiveDim = true;
                       }}
                       onTouchStart={() => {
                         fiveDimSnapPendingRef.current = false;
+                        sessionUiState.statsChartHasManualScroll.fiveDim = true;
                       }}
                       onWheel={() => {
                         fiveDimSnapPendingRef.current = false;
+                        sessionUiState.statsChartHasManualScroll.fiveDim = true;
+                      }}
+                      onScroll={(e) => {
+                        if (programmaticScrollLockRef.current.fiveDim) return;
+                        fiveDimSnapPendingRef.current = false;
+                        sessionUiState.statsChartHasManualScroll.fiveDim = true;
+                        sessionUiState.statsChartScrollLeft.fiveDim = e.currentTarget.scrollLeft;
                       }}
                       className="flex-1 min-w-0 overflow-x-auto"
                     >

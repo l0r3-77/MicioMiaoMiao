@@ -1,21 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
   Calendar,
   Clock,
   FileText,
   Highlighter,
   Loader2,
   Mic,
+  Plus,
   RefreshCw,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { blobToBase64, useVoiceRecorder, type RecordedAudioResult } from '../hooks/useVoiceRecorder';
 import { compactAudioBlob } from '../utils/audioCompact';
-import type { NoteColor, NoteEntry } from '../types/note';
+import type { EntryDimensionScores, NoteColor, NoteEntry } from '../types/note';
 import { fetchApiJsonWithRetry } from '../utils/apiError';
 import { deleteAudioClip, getAudioClip, saveAudioClip } from '../utils/audioStorage';
 import { startBackgroundSession } from '../utils/backgroundKeepAlive';
@@ -29,9 +32,15 @@ import {
 import { CHIBI_CAT_MASCOTS, getNekoForDate } from '../utils/nekoCatalog';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
 import { extractRemindersLocally, mergeReminders } from '../utils/reminderExtractor';
+import {
+  analyzeEntrySensationDimensions,
+  inferNoteColorFromDimensionScores,
+  sanitizeDimensionScores,
+} from '../utils/sensationDimensions';
 import { fetchTranscribeWithDebug } from '../utils/transcribeDebugLog';
 import { CatIllustration } from './CatIllustration';
 import { QuotaStatusBar } from './QuotaStatusBar';
+import { SensationScoreSelector } from './SensationScoreSelector';
 
 const PENDING_CLIP_ID = '__pending_voice_capture__';
 const PENDING_META_KEY = 'miciomiao_pending_voice_meta_v1';
@@ -75,14 +84,36 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
 
   const [inputMode, setInputMode] = useState<'voice' | 'text'>('voice');
   const [manualText, setManualText] = useState('');
+  const [draftBullets, setDraftBullets] = useState<string[]>([]);
+  const [draftReminders, setDraftReminders] = useState<string[]>([]);
+  const [hasAiDraft, setHasAiDraft] = useState(false);
+  const [lastAiText, setLastAiText] = useState<string | null>(null);
   const [targetDate, setTargetDate] = useState(selectedDate);
   const [targetTime, setTargetTime] = useState(() => getCurrentTimeHHMM());
   const [useCurrentSelectionDate, setUseCurrentSelectionDate] = useState(true);
   const [colorChoice, setColorChoice] = useState<ColorSelection>('auto');
+  const [manualDimensionScores, setManualDimensionScores] = useState<EntryDimensionScores>({});
   const [isProcessing, setIsProcessing] = useState(false);
+  const [recalculatingScope, setRecalculatingScope] = useState<
+    'all' | 'color' | 'sensations' | null
+  >(null);
+  const isRecalculatingAi = recalculatingScope !== null;
   const [apiError, setApiError] = useState<string | null>(null);
   const [pendingAudio, setPendingAudio] = useState<RecordedAudioResult | null>(null);
   const abortControllerRef = React.useRef<AbortController | null>(null);
+
+  const pendingAudioUrl = useMemo(() => {
+    if (!pendingAudio?.blob) return null;
+    return URL.createObjectURL(pendingAudio.blob);
+  }, [pendingAudio]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingAudioUrl) {
+        URL.revokeObjectURL(pendingAudioUrl);
+      }
+    };
+  }, [pendingAudioUrl]);
 
   const effectiveDate = useCurrentSelectionDate ? selectedDate : targetDate;
   const calendarTodayISO = toISODate(new Date());
@@ -150,7 +181,22 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
       abortControllerRef.current = null;
     }
     setIsProcessing(false);
-    setApiError('Trascrizione annullata.');
+    setRecalculatingScope(null);
+    setApiError('Operazione AI annullata.');
+  };
+
+  const resetCreationForm = async () => {
+    setPendingAudio(null);
+    setManualText('');
+    setDraftBullets([]);
+    setDraftReminders([]);
+    setHasAiDraft(false);
+    setLastAiText(null);
+    setColorChoice('auto');
+    setManualDimensionScores({});
+    setApiError(null);
+    setTargetTime(getCurrentTimeHHMM());
+    await clearPendingBackupClip();
   };
 
   const processAudioPayload = async (result: RecordedAudioResult) => {
@@ -193,6 +239,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         bullets?: unknown;
         reminders?: unknown;
         suggestedColor?: unknown;
+        dimensionScores?: unknown;
         quota?: unknown;
         audioMetadata?: {
           recordedAt?: string;
@@ -221,8 +268,6 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         throw new Error(data.error || 'Impossibile trascrivere la registrazione audio.');
       }
 
-      const entryId = crypto.randomUUID();
-      const savedClip = await saveAudioClip(entryId, result.blob);
       const safeTranscript = typeof data.transcript === 'string' ? data.transcript.trim() : '';
       const safeBullets = Array.isArray(data.bullets)
         ? data.bullets.map((b: unknown) => String(b ?? '').trim()).filter(Boolean)
@@ -230,41 +275,49 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
       const safeReminders = autoExtractReminders
         ? mergeReminders(data.reminders, safeTranscript)
         : [];
-      const finalColor = resolveColorSelection(
-        colorChoice,
+      const aiColor = resolveColorSelection(
+        'auto',
         data.suggestedColor,
         safeTranscript,
         safeBullets
       );
 
       const nowIso = new Date().toISOString();
-      const newEntry: NoteEntry = {
-        id: entryId,
+      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+      const inferredBase = analyzeEntrySensationDimensions({
+        id: 'draft-preview',
         time: targetTime || getCurrentTimeHHMM(),
         transcript: safeTranscript,
         bullets: safeBullets,
-        reminders: safeReminders,
-        color: finalColor,
+        color: aiColor,
         source: 'voice',
-        audioMetadata: {
-          recordedAt: data.audioMetadata?.recordedAt || result.recordedAt,
-          durationSeconds: data.audioMetadata?.durationSeconds || result.durationSeconds,
-          mimeType: data.audioMetadata?.mimeType || result.mimeType,
-          sizeBytes: data.audioMetadata?.sizeBytes || result.sizeBytes,
-          hasAudioClip: savedClip,
-        },
         createdAt: nowIso,
         updatedAt: nowIso,
-      };
+      });
+      const mergedDraftScores =
+        sanitizeDimensionScores({
+          ...inferredBase,
+          ...aiDimScores,
+        }) ?? {};
 
-      setPendingAudio(null);
-      await clearPendingBackupClip();
-      onEntryCreated(resolvedEffectiveDate, newEntry);
-      setTargetTime(getCurrentTimeHHMM());
+      setManualText(safeTranscript);
+      setDraftBullets(safeBullets);
+      setDraftReminders(safeReminders);
+      setColorChoice(aiColor);
+      setManualDimensionScores(mergedDraftScores);
+      setHasAiDraft(true);
+      setLastAiText(safeTranscript);
+      setPendingAudio({
+        ...result,
+        durationSeconds: data.audioMetadata?.durationSeconds || result.durationSeconds,
+        mimeType: data.audioMetadata?.mimeType || result.mimeType,
+        sizeBytes: data.audioMetadata?.sizeBytes || result.sizeBytes,
+        recordedAt: data.audioMetadata?.recordedAt || result.recordedAt,
+      });
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
         setApiError((prev) =>
-          prev === 'Trascrizione annullata.'
+          prev === 'Operazione AI annullata.'
             ? prev
             : 'Tempo di attesa scaduto per la trascrizione. Puoi riprovare senza perdere la registrazione.'
         );
@@ -283,18 +336,250 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     }
   };
 
+  const handleRecalculateDraftWithAi = async () => {
+    const cleaned = manualText.trim();
+    if (!cleaned) {
+      if (pendingAudio) {
+        await processAudioPayload(pendingAudio);
+      }
+      return;
+    }
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+
+    setRecalculatingScope('all');
+    setApiError(null);
+    const releaseKeepAlive = startBackgroundSession('Ricalcolo AI in corso');
+
+    try {
+      const { response, data } = await fetchApiJsonWithRetry<{
+        bullets?: unknown;
+        reminders?: unknown;
+        suggestedColor?: unknown;
+        dimensionScores?: unknown;
+        quota?: unknown;
+        error?: string;
+      }>('/api/notes/summarize-mood', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+      });
+      if (data?.quota) {
+        publishQuotaSnapshot(data.quota);
+      }
+      if (!response.ok) {
+        throw new Error(data.error || 'Impossibile ricalcolare con AI.');
+      }
+
+      const nextBullets = Array.isArray(data.bullets)
+        ? data.bullets.map((b: unknown) => String(b ?? '').trim()).filter(Boolean)
+        : [];
+      const nextColor = resolveColorSelection('auto', data.suggestedColor, cleaned, nextBullets);
+      const nextReminders = autoExtractReminders
+        ? mergeReminders(data.reminders, cleaned)
+        : [];
+      const nowIso = new Date().toISOString();
+      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+      const inferredBase = analyzeEntrySensationDimensions({
+        id: 'draft-recalc',
+        time: targetTime || getCurrentTimeHHMM(),
+        transcript: cleaned,
+        bullets: nextBullets,
+        color: nextColor,
+        source: pendingAudio ? 'voice' : 'text',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      const mergedScores =
+        sanitizeDimensionScores({
+          ...inferredBase,
+          ...aiDimScores,
+        }) ?? {};
+
+      setDraftBullets(nextBullets);
+      setColorChoice(nextColor);
+      setManualDimensionScores(mergedScores);
+      setDraftReminders(nextReminders);
+      setHasAiDraft(true);
+      setLastAiText(cleaned);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setApiError(err instanceof Error ? err.message : 'Errore nel ricalcolo AI.');
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      releaseKeepAlive();
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setRecalculatingScope(null);
+    }
+  };
+
+  const handleRecalculateColorOnly = async () => {
+    const cleaned = manualText.trim();
+    const hasScores = Object.keys(manualDimensionScores).length > 0;
+
+    if (!cleaned) {
+      if (hasScores) {
+        setColorChoice(inferNoteColorFromDimensionScores(manualDimensionScores));
+        setApiError(null);
+      }
+      return;
+    }
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+
+    setRecalculatingScope('color');
+    setApiError(null);
+    const releaseKeepAlive = startBackgroundSession('Calcolo colore AI in corso');
+
+    try {
+      const { response, data } = await fetchApiJsonWithRetry<{
+        suggestedColor?: unknown;
+        quota?: unknown;
+        error?: string;
+      }>('/api/notes/summarize-mood', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+      });
+      if (data?.quota) {
+        publishQuotaSnapshot(data.quota);
+      }
+      if (!response.ok) {
+        throw new Error(data.error || 'Impossibile calcolare il colore con AI.');
+      }
+
+      const nextColor = resolveColorSelection('auto', data.suggestedColor, cleaned, draftBullets);
+      setColorChoice(nextColor);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setApiError(err instanceof Error ? err.message : 'Errore nel calcolo del colore.');
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      releaseKeepAlive();
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setRecalculatingScope(null);
+    }
+  };
+
+  const handleRecalculateSensationsOnly = async () => {
+    const cleaned = manualText.trim();
+    if (!cleaned) return;
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+
+    setRecalculatingScope('sensations');
+    setApiError(null);
+    const releaseKeepAlive = startBackgroundSession('Ricalcolo sensazioni AI in corso');
+
+    try {
+      const { response, data } = await fetchApiJsonWithRetry<{
+        bullets?: unknown;
+        dimensionScores?: unknown;
+        quota?: unknown;
+        error?: string;
+      }>('/api/notes/summarize-mood', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+      });
+      if (data?.quota) {
+        publishQuotaSnapshot(data.quota);
+      }
+      if (!response.ok) {
+        throw new Error(data.error || 'Impossibile ricalcolare le sensazioni con AI.');
+      }
+
+      const nextBullets = Array.isArray(data.bullets)
+        ? data.bullets.map((b: unknown) => String(b ?? '').trim()).filter(Boolean)
+        : draftBullets;
+      const effectiveColor: NoteColor =
+        colorChoice !== 'auto'
+          ? colorChoice
+          : Object.keys(manualDimensionScores).length > 0
+            ? inferNoteColorFromDimensionScores(manualDimensionScores)
+            : inferNoteColorFromText(cleaned, nextBullets);
+      const nowIso = new Date().toISOString();
+      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+      const inferredBase = analyzeEntrySensationDimensions({
+        id: 'draft-recalc-sensations',
+        time: targetTime || getCurrentTimeHHMM(),
+        transcript: cleaned,
+        bullets: nextBullets,
+        color: effectiveColor,
+        source: pendingAudio ? 'voice' : 'text',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      const mergedScores =
+        sanitizeDimensionScores({
+          ...inferredBase,
+          ...aiDimScores,
+        }) ?? {};
+
+      setDraftBullets(nextBullets);
+      setManualDimensionScores(mergedScores);
+      setHasAiDraft(true);
+      setLastAiText(cleaned);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setApiError(err instanceof Error ? err.message : 'Errore nel ricalcolo sensazioni.');
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      releaseKeepAlive();
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setRecalculatingScope(null);
+    }
+  };
+
   const handleSaveAudioWithoutTranscript = async () => {
     if (!pendingAudio) return;
     const entryId = crypto.randomUUID();
     const savedClip = await saveAudioClip(entryId, pendingAudio.blob);
     const nowIso = new Date().toISOString();
+    const hasManualScores = Object.keys(manualDimensionScores).length > 0;
+    const resolvedCol =
+      colorChoice !== 'auto'
+        ? colorChoice
+        : hasManualScores
+          ? inferNoteColorFromDimensionScores(manualDimensionScores)
+          : 'amber';
+    const finalDimScores = sanitizeDimensionScores(manualDimensionScores);
 
     const newEntry: NoteEntry = {
       id: entryId,
       time: targetTime || getCurrentTimeHHMM(),
-      transcript: '',
-      bullets: [],
-      color: colorChoice === 'auto' ? 'amber' : colorChoice,
+      transcript: manualText.trim(),
+      bullets: draftBullets.map((b) => b.trim()).filter(Boolean),
+      ...(finalDimScores ? { dimensionScores: finalDimScores } : {}),
+      ...(draftReminders.length > 0 ? { reminders: draftReminders } : {}),
+      color: resolvedCol,
       source: 'voice',
       audioMetadata: {
         recordedAt: pendingAudio.recordedAt,
@@ -307,11 +592,8 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
       updatedAt: nowIso,
     };
 
-    setPendingAudio(null);
-    setApiError(null);
-    await clearPendingBackupClip();
+    await resetCreationForm();
     onEntryCreated(resolvedEffectiveDate, newEntry);
-    setTargetTime(getCurrentTimeHHMM());
   };
 
   const handleToggleRecord = async () => {
@@ -372,11 +654,83 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     }
   };
 
-  const handleManualSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = manualText.trim();
-    if (!cleaned) return;
+  const hasManualScores = Object.keys(manualDimensionScores).length > 0;
+  const canAddToDiary = Boolean(
+    pendingAudio || manualText.trim() || colorChoice !== 'auto' || hasManualScores
+  );
 
+  const handleSaveNewNoteToDiary = async () => {
+    const cleaned = manualText.trim();
+    if (!pendingAudio && !cleaned && colorChoice === 'auto' && !hasManualScores) return;
+
+    const entryId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const savedClip = pendingAudio ? await saveAudioClip(entryId, pendingAudio.blob) : false;
+
+    // If audio or text already has an AI draft for the current text (or no text was entered),
+    // save immediately preserving all user modifications to color, 6 scores, bullets, and reminders.
+    if (!cleaned || (hasAiDraft && lastAiText === cleaned)) {
+      const cleanedBullets = draftBullets.map((b) => b.trim()).filter(Boolean);
+      const cleanedReminders = autoExtractReminders
+        ? mergeReminders(
+            draftReminders.map((r) => r.trim()).filter(Boolean),
+            cleaned
+          )
+        : [];
+      const quickColor =
+        colorChoice !== 'auto'
+          ? colorChoice
+          : hasManualScores
+            ? inferNoteColorFromDimensionScores(manualDimensionScores)
+            : cleaned
+              ? inferNoteColorFromText(cleaned, cleanedBullets)
+              : 'amber';
+      const inferredBase = cleaned
+        ? analyzeEntrySensationDimensions({
+            id: entryId,
+            time: targetTime || getCurrentTimeHHMM(),
+            transcript: cleaned,
+            bullets: cleanedBullets,
+            color: quickColor,
+            source: pendingAudio ? 'voice' : 'text',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          })
+        : {};
+      const finalDimScores = sanitizeDimensionScores({
+        ...inferredBase,
+        ...manualDimensionScores,
+      });
+
+      const newEntry: NoteEntry = {
+        id: entryId,
+        time: targetTime || getCurrentTimeHHMM(),
+        transcript: cleaned,
+        bullets: cleanedBullets,
+        ...(finalDimScores ? { dimensionScores: finalDimScores } : {}),
+        reminders: cleanedReminders,
+        color: quickColor,
+        source: pendingAudio ? 'voice' : 'text',
+        ...(pendingAudio
+          ? {
+              audioMetadata: {
+                recordedAt: pendingAudio.recordedAt,
+                durationSeconds: pendingAudio.durationSeconds,
+                mimeType: pendingAudio.mimeType,
+                sizeBytes: pendingAudio.sizeBytes,
+                hasAudioClip: savedClip,
+              },
+            }
+          : {}),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await resetCreationForm();
+      onEntryCreated(resolvedEffectiveDate, newEntry);
+      return;
+    }
+
+    // Otherwise run automatic AI analysis once before saving the text note
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -388,15 +742,17 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     setApiError(null);
     const releaseKeepAlive = startBackgroundSession('Analisi appunto in corso');
 
-    let bullets: string[] = [];
+    let bullets: string[] = draftBullets.map((b) => b.trim()).filter(Boolean);
     let aiReminders: unknown;
     let suggestedRaw: unknown;
+    let aiDimScores: EntryDimensionScores = {};
     let synthesisNotice: string | null = null;
     try {
       const { response, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         reminders?: unknown;
         suggestedColor?: unknown;
+        dimensionScores?: unknown;
         quota?: unknown;
         error?: string;
       }>('/api/notes/summarize-mood', {
@@ -414,6 +770,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         }
         aiReminders = data.reminders;
         suggestedRaw = data.suggestedColor;
+        aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
       } else {
         synthesisNotice = `Appunto salvato, ma sintesi AI non riuscita (${
           data.error || 'servizio AI momentaneamente non disponibile'
@@ -438,28 +795,66 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         : extractRemindersLocally(cleaned)
       : [];
 
-    const nowIso = new Date().toISOString();
-    const newEntry: NoteEntry = {
-      id: crypto.randomUUID(),
+    const inferredBase = analyzeEntrySensationDimensions({
+      id: entryId,
       time: targetTime || getCurrentTimeHHMM(),
       transcript: cleaned,
       bullets,
+      color: finalColor,
+      source: pendingAudio ? 'voice' : 'text',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const finalDimScores = sanitizeDimensionScores({
+      ...inferredBase,
+      ...aiDimScores,
+      ...manualDimensionScores,
+    });
+
+    const newEntry: NoteEntry = {
+      id: entryId,
+      time: targetTime || getCurrentTimeHHMM(),
+      transcript: cleaned,
+      bullets,
+      ...(finalDimScores ? { dimensionScores: finalDimScores } : {}),
       reminders: finalReminders,
       color: finalColor,
-      source: 'text',
+      source: pendingAudio ? 'voice' : 'text',
+      ...(pendingAudio
+        ? {
+            audioMetadata: {
+              recordedAt: pendingAudio.recordedAt,
+              durationSeconds: pendingAudio.durationSeconds,
+              mimeType: pendingAudio.mimeType,
+              sizeBytes: pendingAudio.sizeBytes,
+              hasAudioClip: savedClip,
+            },
+          }
+        : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
+    await resetCreationForm();
     onEntryCreated(resolvedEffectiveDate, newEntry);
-    setManualText('');
-    setTargetTime(getCurrentTimeHHMM());
     if (synthesisNotice) {
       setApiError(synthesisNotice);
     }
   };
 
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await handleSaveNewNoteToDiary();
+  };
+
   const activeError = micError || apiError;
+  const anyAiBusy = isProcessing || isRecalculatingAi;
+  const canRecalculateDraft = Boolean(manualText.trim() || pendingAudio);
+  const canRecalculateColor = Boolean(manualText.trim() || hasManualScores);
+  const canRecalculateSensations = Boolean(manualText.trim());
+  const showDraftEditorInVoice = Boolean(
+    pendingAudio || hasAiDraft || manualText.trim() || draftBullets.length > 0 || draftReminders.length > 0
+  );
   const recorderCat =
     inputMode === 'voice' ? CHIBI_CAT_MASCOTS.mic : getNekoForDate(resolvedEffectiveDate, 1);
 
@@ -497,7 +892,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
           <button
             type="button"
             onClick={() => setInputMode('voice')}
-            disabled={isRecording || isProcessing}
+            disabled={isRecording || anyAiBusy}
             className={`min-h-[34px] sm:min-h-[36px] rounded-lg px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               inputMode === 'voice'
                 ? 'bg-[var(--app-btn-bg)] text-[var(--app-btn-text)] shadow-xs'
@@ -509,7 +904,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
           <button
             type="button"
             onClick={() => setInputMode('text')}
-            disabled={isRecording || isProcessing}
+            disabled={isRecording || anyAiBusy}
             className={`min-h-[34px] sm:min-h-[36px] rounded-lg px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               inputMode === 'text'
                 ? 'bg-[var(--app-btn-bg)] text-[var(--app-btn-text)] shadow-xs'
@@ -534,7 +929,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
           <input
             type="date"
             value={resolvedEffectiveDate}
-            disabled={isRecording || isProcessing}
+            disabled={isRecording || anyAiBusy}
             onChange={(e) => {
               setUseCurrentSelectionDate(false);
               setTargetDate(e.target.value);
@@ -556,31 +951,71 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
           <input
             type="time"
             value={targetTime}
-            disabled={isRecording || isProcessing}
+            disabled={isRecording || anyAiBusy}
             onChange={(e) => setTargetTime(e.target.value)}
             className="appearance-none block w-full max-w-full min-w-0 box-border min-h-[42px] rounded-xl border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] px-2.5 py-1.5 font-sans text-[var(--app-text)] tabular-nums focus:border-[var(--app-accent)] focus:bg-[var(--app-card)] focus:outline-none"
           />
         </label>
       </div>
 
-      {/* Automatic AI Color Selection + Manual Override */}
+      {/* Automatic AI Color Selection + Manual Override + Separate Color / Full AI Recalculation */}
       <div className="mt-4">
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 mb-2">
           <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--app-text-muted)]">
             <Highlighter className="h-3.5 w-3.5 text-[var(--app-accent)] shrink-0" aria-hidden="true" />
             Colore sensazione
           </span>
-          <span className="text-[11px] text-[var(--app-text-subtle)]">
-            {colorChoice === 'auto'
-              ? 'Scelto dall’AI e modificabile dopo'
-              : `Manuale: ${NOTE_COLORS[colorChoice].label}`}
-          </span>
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {!isRecording && (
+              <button
+                type="button"
+                disabled={anyAiBusy || !canRecalculateColor}
+                onClick={() => void handleRecalculateColorOnly()}
+                title={
+                  manualText.trim()
+                    ? 'Ricalcola solo il colore dal testo con AI'
+                    : hasManualScores
+                      ? 'Calcola il colore generale dai punteggi sensazioni'
+                      : 'Inserisci un testo o imposta i punteggi sensazioni per calcolare il colore'
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--app-text-muted)] hover:border-[var(--app-accent-soft-border)] hover:text-[var(--app-accent-text)] disabled:opacity-40 transition-colors"
+              >
+                {recalculatingScope === 'color' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>Ricalcola colore</span>
+              </button>
+            )}
+            {canRecalculateDraft && !isRecording && (
+              <button
+                type="button"
+                disabled={anyAiBusy}
+                onClick={() => void handleRecalculateDraftWithAi()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--app-accent-text)] hover:border-[var(--app-accent)] disabled:opacity-50 transition-colors"
+              >
+                {recalculatingScope === 'all' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>Ricalcola tutto con AI</span>
+              </button>
+            )}
+            <span className="text-[11px] text-[var(--app-text-subtle)]">
+              {colorChoice === 'auto'
+                ? 'Auto AI'
+                : NOTE_COLORS[colorChoice].label}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
-            disabled={isRecording || isProcessing}
+            disabled={isRecording || anyAiBusy}
             onClick={() => setColorChoice('auto')}
             aria-pressed={colorChoice === 'auto'}
             className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap ${
@@ -599,7 +1034,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
               <button
                 key={col.key}
                 type="button"
-                disabled={isRecording || isProcessing}
+                disabled={isRecording || anyAiBusy}
                 onClick={() => setColorChoice(col.key)}
                 aria-pressed={active}
                 title={`${col.label} — ${col.valenceLabel}`}
@@ -618,16 +1053,30 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
             );
           })}
         </div>
+
+        {/* 6 Sensation Dimension Scores (AI / manual with press-and-drag intermediate bar) */}
+        <div className="mt-3 pt-3 border-t border-[var(--app-divider)]">
+          <SensationScoreSelector
+            scores={manualDimensionScores}
+            allowAutoReset
+            compact
+            disabled={isRecording || anyAiBusy}
+            onChange={setManualDimensionScores}
+            onRecalculateSensationsAi={() => void handleRecalculateSensationsOnly()}
+            canRecalculateSensationsAi={canRecalculateSensations}
+            recalculatingSensations={recalculatingScope === 'sensations'}
+          />
+        </div>
       </div>
 
       {inputMode === 'voice' ? (
-        <div className="mt-4">
-          {/* Waveform / Status Display */}
+        <div className="mt-4 space-y-3">
+          {/* Audio Waveform Bar + Inline Record/Stop & Upload Controls right next to the bar */}
           <div
-            className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${
+            className={`rounded-2xl border p-3.5 sm:p-4 transition-colors space-y-3 ${
               isRecording
                 ? 'border-rose-300 bg-rose-50/70 dark:border-rose-500/40 dark:bg-rose-950/35'
-                : isProcessing
+                : anyAiBusy
                   ? 'border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)]'
                   : 'border-[var(--app-border-soft)] bg-[var(--app-card-alt)]'
             }`}
@@ -636,104 +1085,270 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
               <span className="font-medium text-[var(--app-text-muted)] min-w-0">
                 {isRecording
                   ? 'Registrazione in corso'
-                  : isProcessing
-                    ? 'Trascrivo, analizzo sensazioni e colore...'
-                    : 'Pronto per registrare'}
+                  : anyAiBusy
+                    ? 'Trascrivo e analizzo con AI...'
+                    : pendingAudio
+                      ? 'Audio registrato e pronto'
+                      : 'Pronto per registrare'}
               </span>
               <span className="font-mono font-semibold text-[var(--app-text)] tabular-nums shrink-0">
-                {formatDuration(elapsedSeconds)}
+                {formatDuration(
+                  isRecording
+                    ? elapsedSeconds
+                    : pendingAudio
+                      ? pendingAudio.durationSeconds
+                      : elapsedSeconds
+                )}
               </span>
             </div>
 
-            {/* 24-bar Audio Visualizer */}
-            <div
-              className="mt-4 flex h-12 items-center justify-between gap-1"
-              aria-hidden="true"
-            >
-              {levels.map((level, idx) => (
-                <div
-                  key={idx}
-                  className={`flex-1 rounded-full transition-all duration-75 ${
+            {/* 24-bar Audio Visualizer with Record Button Placed Directly Beside It */}
+            <div className="flex items-center gap-2">
+              <div
+                className="flex-1 min-w-0 flex h-12 items-center justify-between gap-1"
+                aria-hidden="true"
+              >
+                {levels.map((level, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex-1 rounded-full transition-all duration-75 ${
+                      isRecording
+                        ? 'bg-rose-500'
+                        : anyAiBusy
+                          ? 'bg-purple-500 dark:bg-purple-400'
+                          : 'bg-purple-300/80 dark:bg-purple-400/50'
+                    }`}
+                    style={{ height: `${Math.round(level * 100)}%` }}
+                  />
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={anyAiBusy}
+                  onClick={handleToggleRecord}
+                  aria-label={
                     isRecording
-                      ? 'bg-rose-500'
-                      : isProcessing
-                        ? 'bg-purple-500 dark:bg-purple-400'
-                        : 'bg-purple-300/80 dark:bg-purple-400/50'
+                      ? 'Termina registrazione e trascrivi'
+                      : 'Registra nota vocale'
+                  }
+                  title={isRecording ? 'Stop e trascrivi' : 'Registra'}
+                  className={`h-[42px] w-[42px] min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl transition-all active:scale-[0.97] disabled:opacity-60 ${
+                    isRecording
+                      ? 'bg-rose-600 text-white hover:bg-rose-700 shadow-xs'
+                      : 'bg-[var(--app-btn-bg)] text-[var(--app-btn-text)] hover:bg-[var(--app-btn-bg-hover)] shadow-xs'
                   }`}
-                  style={{ height: `${Math.round(level * 100)}%` }}
-                />
-              ))}
+                >
+                  {anyAiBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : isRecording ? (
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+
+                {isRecording && (
+                  <button
+                    type="button"
+                    onClick={cancelRecording}
+                    aria-label="Annulla registrazione"
+                    title="Annulla registrazione"
+                    className="min-h-[42px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border-soft)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] transition-colors"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+
+                {anyAiBusy && (
+                  <button
+                    type="button"
+                    onClick={cancelProcessing}
+                    aria-label="Annulla elaborazione AI"
+                    title="Annulla elaborazione AI"
+                    className="min-h-[42px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-[var(--app-border-soft)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] transition-colors"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+
+                {!isRecording && !anyAiBusy && (
+                  <label
+                    title="Carica memo vocale da File o Memo Vocali iPhone"
+                    className="min-h-[42px] min-w-[40px] cursor-pointer inline-flex items-center justify-center rounded-xl border border-[var(--app-border-soft)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:border-[var(--app-accent-soft-border)] hover:bg-[var(--app-accent-soft)] transition-colors"
+                  >
+                    <Upload className="h-4 w-4" aria-hidden="true" />
+                    <span className="sr-only">Carica file audio</span>
+                    <input
+                      type="file"
+                      accept="audio/*,.m4a,.mp3,.wav,.webm"
+                      onChange={handleUploadAudio}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
             </div>
+
+            {pendingAudio && pendingAudioUrl && !isRecording && (
+              <div className="pt-2 border-t border-[var(--app-divider)] flex flex-col gap-2">
+                <audio controls src={pendingAudioUrl} className="w-full h-9" preload="metadata" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={anyAiBusy}
+                    onClick={() => processAudioPayload(pendingAudio)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--app-accent-text)] hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Ritrascrivi audio con AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={anyAiBusy}
+                    onClick={() => void resetCreationForm()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Scarta bozza</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Primary Microphone CTA */}
-          <div className="mt-4 flex items-center gap-2">
-            <button
-              type="button"
-              disabled={isProcessing}
-              onClick={handleToggleRecord}
-              className={`flex-1 min-w-0 min-h-[50px] inline-flex items-center justify-center gap-2 rounded-2xl px-3.5 sm:px-5 py-2.5 text-sm font-semibold leading-tight text-center transition-all active:scale-[0.98] disabled:opacity-60 ${
-                isRecording
-                  ? 'bg-rose-600 text-white hover:bg-rose-700 shadow-sm'
-                  : 'bg-[var(--app-btn-bg)] text-[var(--app-btn-text)] hover:bg-[var(--app-btn-bg-hover)] shadow-sm'
-              }`}
-            >
-              {isProcessing ? (
-                <>
-                  <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-                  Analizzo nota e colore...
-                </>
-              ) : isRecording ? (
-                <>
-                  <Square className="h-4 w-4 fill-current" aria-hidden="true" />
-                  Termina e trascrivi
-                </>
-              ) : (
-                <>
-                  <Mic className="h-5 w-5" aria-hidden="true" />
-                  Registra nota vocale
-                </>
-              )}
-            </button>
-
-            {isRecording && (
-              <button
-                type="button"
-                onClick={cancelRecording}
-                aria-label="Annulla registrazione"
-                className="min-h-[52px] min-w-[52px] inline-flex items-center justify-center rounded-2xl border border-[var(--app-border-soft)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] transition-colors"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            )}
-
-            {isProcessing && (
-              <button
-                type="button"
-                onClick={cancelProcessing}
-                aria-label="Annulla trascrizione"
-                className="min-h-[52px] min-w-[52px] inline-flex items-center justify-center rounded-2xl border border-[var(--app-border-soft)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] transition-colors"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            )}
-
-            {!isRecording && !isProcessing && (
-              <label
-                title="Carica memo vocale da File o Memo Vocali iPhone"
-                className="min-h-[52px] min-w-[52px] cursor-pointer inline-flex items-center justify-center rounded-2xl border border-[var(--app-border-soft)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:border-[var(--app-accent-soft-border)] hover:bg-[var(--app-accent-soft)] transition-colors"
-              >
-                <Upload className="h-5 w-5" aria-hidden="true" />
-                <span className="sr-only">Carica file audio</span>
-                <input
-                  type="file"
-                  accept="audio/*,.m4a,.mp3,.wav,.webm"
-                  onChange={handleUploadAudio}
-                  className="hidden"
+          {/* Editable Draft Preview in Voice Mode (transcript, bullets, reminders + Ricalcola tutto con AI) */}
+          {showDraftEditorInVoice && !isRecording && (
+            <div className="rounded-2xl border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] p-3.5 space-y-3">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="voice-draft-transcript"
+                    className="text-xs font-medium text-[var(--app-text-muted)]"
+                  >
+                    Trascrizione / testo modificabile
+                  </label>
+                  <button
+                    type="button"
+                    disabled={anyAiBusy || !canRecalculateDraft}
+                    onClick={() => void handleRecalculateDraftWithAi()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--app-accent)] hover:underline disabled:opacity-45"
+                  >
+                    {recalculatingScope === 'all' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>Ricalcola tutto con AI</span>
+                  </button>
+                </div>
+                <textarea
+                  id="voice-draft-transcript"
+                  rows={3}
+                  value={manualText}
+                  onChange={(e) => setManualText(e.target.value)}
+                  placeholder="Trascrizione vocale o note aggiuntive prima di salvare..."
+                  className="w-full rounded-xl border border-[var(--app-border-soft)] bg-[var(--app-card)] p-2.5 text-sm text-[var(--app-text)] placeholder:text-[var(--app-text-subtle)] focus:border-[var(--app-accent)] focus:outline-none"
                 />
-              </label>
+              </div>
+
+              {draftBullets.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[var(--app-text-muted)]">
+                      Sintesi sensazioni rilevata
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftBullets((prev) => [...prev, ''])}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--app-accent-text)] hover:underline"
+                    >
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      <span>Aggiungi</span>
+                    </button>
+                  </div>
+                  {draftBullets.map((b, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={b}
+                        onChange={(e) =>
+                          setDraftBullets((prev) =>
+                            prev.map((item, i) => (i === idx ? e.target.value : item))
+                          )
+                        }
+                        className="flex-1 min-h-[34px] rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card)] px-2.5 py-1 text-xs text-[var(--app-text)] focus:border-[var(--app-accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftBullets((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Rimuovi sensazione ${idx + 1}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--app-text-subtle)] hover:text-rose-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {draftReminders.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-[var(--app-text-muted)]">
+                    <Bell className="h-3 w-3 text-[var(--app-accent)]" aria-hidden="true" />
+                    Frasi e promemoria estratti
+                  </span>
+                  {draftReminders.map((r, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={r}
+                        onChange={(e) =>
+                          setDraftReminders((prev) =>
+                            prev.map((item, i) => (i === idx ? e.target.value : item))
+                          )
+                        }
+                        className="flex-1 min-h-[34px] rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card)] px-2.5 py-1 text-xs text-[var(--app-text)] focus:border-[var(--app-accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftReminders((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Rimuovi promemoria ${idx + 1}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--app-text-subtle)] hover:text-rose-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Explicit "Aggiungi al diario" CTA in Voice Mode */}
+          <button
+            type="button"
+            disabled={isRecording || anyAiBusy || !canAddToDiary}
+            onClick={() => void handleSaveNewNoteToDiary()}
+            className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[var(--app-btn-bg)] px-5 py-2.5 text-sm font-semibold text-[var(--app-btn-text)] hover:bg-[var(--app-btn-bg-hover)] disabled:opacity-50 transition-colors"
+          >
+            {anyAiBusy ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                Analizzo nota e colore...
+              </>
+            ) : (
+              <>
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                Aggiungi al diario
+              </>
             )}
-          </div>
+          </button>
         </div>
       ) : (
         <form onSubmit={handleManualSubmit} className="mt-4 space-y-3">
@@ -744,12 +1359,92 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
             placeholder="Scrivi come ti senti ora (es. livello di stress, energia, focus o pensieri)..."
             className="w-full rounded-2xl border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] p-3.5 text-sm text-[var(--app-text)] placeholder:text-[var(--app-text-subtle)] focus:border-[var(--app-accent)] focus:bg-[var(--app-card)] focus:outline-none"
           />
+
+          {(hasAiDraft || draftBullets.length > 0 || draftReminders.length > 0) && (
+            <div className="rounded-2xl border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] p-3 space-y-2.5">
+              {draftBullets.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[var(--app-text-muted)]">
+                      Sintesi sensazioni (AI / modificabile)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftBullets((prev) => [...prev, ''])}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--app-accent-text)] hover:underline"
+                    >
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      <span>Aggiungi</span>
+                    </button>
+                  </div>
+                  {draftBullets.map((b, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={b}
+                        onChange={(e) =>
+                          setDraftBullets((prev) =>
+                            prev.map((item, i) => (i === idx ? e.target.value : item))
+                          )
+                        }
+                        className="flex-1 min-h-[34px] rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card)] px-2.5 py-1 text-xs text-[var(--app-text)] focus:border-[var(--app-accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftBullets((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Rimuovi sensazione ${idx + 1}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--app-text-subtle)] hover:text-rose-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {draftReminders.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-[var(--app-text-muted)]">
+                    <Bell className="h-3 w-3 text-[var(--app-accent)]" aria-hidden="true" />
+                    Frasi e promemoria estratti
+                  </span>
+                  {draftReminders.map((r, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={r}
+                        onChange={(e) =>
+                          setDraftReminders((prev) =>
+                            prev.map((item, i) => (i === idx ? e.target.value : item))
+                          )
+                        }
+                        className="flex-1 min-h-[34px] rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card)] px-2.5 py-1 text-xs text-[var(--app-text)] focus:border-[var(--app-accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftReminders((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Rimuovi promemoria ${idx + 1}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--app-text-subtle)] hover:text-rose-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={isProcessing || !manualText.trim()}
+            disabled={anyAiBusy || !canAddToDiary}
             className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[var(--app-btn-bg)] px-5 py-2.5 text-sm font-semibold text-[var(--app-btn-text)] hover:bg-[var(--app-btn-bg-hover)] disabled:opacity-50 transition-colors"
           >
-            {isProcessing ? (
+            {anyAiBusy ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 Analizzo sensazioni e colore...
@@ -773,7 +1468,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" aria-hidden="true" />
             <span className="leading-relaxed">{activeError}</span>
           </div>
-          {pendingAudio && !isProcessing && (
+          {pendingAudio && !anyAiBusy && (
             <div className="flex flex-wrap items-center gap-2 pl-6">
               <button
                 type="button"

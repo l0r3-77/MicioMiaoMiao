@@ -16,6 +16,7 @@ import {
 } from './dateUtils';
 import type { AllLayoutPreferences } from './layoutPreferences';
 import { VALID_NOTE_COLORS } from './noteColors';
+import { sanitizeDimensionScores } from './sensationDimensions';
 
 export const BACKUP_FILENAME = 'dati-miciomiao.json';
 
@@ -322,30 +323,34 @@ export function validateAndParseBackupJson(rawText: string): AgendaVoceBackupPay
       const rawEntries = Array.isArray(item.entries) ? item.entries : [];
       const entries: NoteEntry[] = rawEntries
         .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
-        .map((e) => ({
-          id: typeof e.id === 'string' && e.id.trim() ? e.id.trim() : crypto.randomUUID(),
-          time:
-            typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : '09:00',
-          transcript: typeof e.transcript === 'string' ? e.transcript : '',
-          bullets: Array.isArray(e.bullets)
-            ? e.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
-            : [],
-          ...(Array.isArray(e.reminders)
-            ? {
-                reminders: e.reminders
-                  .map((r) => String(r ?? '').trim())
-                  .filter(Boolean),
-              }
-            : {}),
-          color: sanitizeBackupColor(e.color),
-          source: (e.source === 'voice' ? 'voice' : 'text') as NoteEntry['source'],
-          audioMetadata:
-            e.audioMetadata && typeof e.audioMetadata === 'object'
-              ? (e.audioMetadata as NoteEntry['audioMetadata'])
-              : undefined,
-          createdAt: typeof e.createdAt === 'string' ? e.createdAt : nowIso,
-          updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : nowIso,
-        }))
+        .map((e) => {
+          const dimScores = sanitizeDimensionScores(e.dimensionScores);
+          return {
+            id: typeof e.id === 'string' && e.id.trim() ? e.id.trim() : crypto.randomUUID(),
+            time:
+              typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : '09:00',
+            transcript: typeof e.transcript === 'string' ? e.transcript : '',
+            bullets: Array.isArray(e.bullets)
+              ? e.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
+              : [],
+            ...(dimScores ? { dimensionScores: dimScores } : {}),
+            ...(Array.isArray(e.reminders)
+              ? {
+                  reminders: e.reminders
+                    .map((r) => String(r ?? '').trim())
+                    .filter(Boolean),
+                }
+              : {}),
+            color: sanitizeBackupColor(e.color),
+            source: (e.source === 'voice' ? 'voice' : 'text') as NoteEntry['source'],
+            audioMetadata:
+              e.audioMetadata && typeof e.audioMetadata === 'object'
+                ? (e.audioMetadata as NoteEntry['audioMetadata'])
+                : undefined,
+            createdAt: typeof e.createdAt === 'string' ? e.createdAt : nowIso,
+            updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : nowIso,
+          };
+        })
         .sort((a, b) => compareExtendedDayTimes(a.time, b.time));
 
       return {

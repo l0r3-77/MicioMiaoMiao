@@ -431,7 +431,6 @@ export const DailyTodoSection: React.FC<DailyTodoSectionProps> = ({
           onMoveOrReorderTodo={handleMoveOrReorderTodo}
           onMoveTodoStep={handleMoveTodoStep}
           onSendTodoToOrganize={handleSendTodoToOrganize}
-          onDuplicateTodoToOrganize={handleDuplicateToOrganize}
           onNotify={onNotify}
         />
       ) : (

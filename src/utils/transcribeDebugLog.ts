@@ -971,6 +971,7 @@ export async function fetchTranscribeWithDebug<T extends Record<string, unknown>
         lastError: null,
       });
     } else {
+      const isExpectedValidation = response.status === 422 || response.status === 400;
       const errEntry = logTranscribeEvent(
         traceId,
         'send_error',
@@ -982,12 +983,14 @@ export async function fetchTranscribeWithDebug<T extends Record<string, unknown>
           serverSessionSeen: proxyHeaders.xServerSessionSeen,
           micPermissionAfter,
         },
-        'error',
+        isExpectedValidation ? 'warn' : 'error',
         response.status
       );
-      sendDiagnosticLogToServer(errEntry);
+      if (!isExpectedValidation) {
+        sendDiagnosticLogToServer(errEntry);
+      }
       updateLiveApiStatus({
-        phase: 'error',
+        phase: isExpectedValidation ? 'idle' : 'error',
         elapsedMs,
         lastHttpStatus: response.status,
         serverSessionSeen: proxyHeaders.xServerSessionSeen,

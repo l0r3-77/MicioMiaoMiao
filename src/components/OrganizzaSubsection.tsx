@@ -66,6 +66,7 @@ import type { LayoutSectionKey, SectionLayoutState } from '../utils/layoutPrefer
 import { fetchApiJsonWithRetry } from '../utils/apiError';
 import { startBackgroundSession } from '../utils/backgroundKeepAlive';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
+import { sessionUiState } from '../utils/sessionUiState';
 import { fetchTranscribeWithDebug } from '../utils/transcribeDebugLog';
 import { CatEmoticonIcon, CatEmoticonPicker } from './CatEmoticon';
 import {
@@ -135,10 +136,17 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
   onNotify,
 }) => {
   const todayIso = toISODate(new Date());
-  const [rangeStartIso, setRangeStartIso] = useState<string>(() => todayIso);
-  const [totalDaysCount, setTotalDaysCount] = useState<number>(14);
+  const [rangeStartIso, setRangeStartIso] = useState<string>(
+    () => sessionUiState.organizeRangeStartIso || todayIso
+  );
+  const [totalDaysCount, setTotalDaysCount] = useState<number>(
+    () => sessionUiState.organizeTotalDaysCount || 14
+  );
   // Dual view switcher: 'daily' (Giornaliera) or 'weekly' (Settimanale 2x3 compact grid)
-  const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('daily');
+  const [viewMode, setViewMode] = useState<'daily' | 'weekly'>(
+    () => sessionUiState.organizeViewMode || 'daily'
+  );
+  const prevFocusSignalRef = useRef(focusTodaySignal);
   const [copiedDayIso, setCopiedDayIso] = useState<string | null>(null);
 
   // Duplicate Note Modal (choose target date, phase & optional repetitions)
@@ -244,19 +252,53 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
     }
   }, [selectedOrgItem?.id]);
 
-  // Land on today's date whenever Organizza opens or focusTodaySignal increments
   useEffect(() => {
-    setRangeStartIso(todayIso);
-    const timer = window.setTimeout(() => {
-      const container = scrollContainerRef.current;
-      const el = container?.querySelector('[data-today-card="true"]') as HTMLElement | null;
-      if (el && container) {
-        container.scrollTop = Math.max(0, el.offsetTop - container.offsetTop - 4);
-      } else {
-        container?.scrollTo({ top: 0, behavior: 'auto' });
-      }
-    }, 45);
-    return () => window.clearTimeout(timer);
+    sessionUiState.organizeRangeStartIso = rangeStartIso;
+  }, [rangeStartIso]);
+
+  useEffect(() => {
+    sessionUiState.organizeTotalDaysCount = totalDaysCount;
+  }, [totalDaysCount]);
+
+  useEffect(() => {
+    sessionUiState.organizeViewMode = viewMode;
+  }, [viewMode]);
+
+  // Land on today's date only on initial app startup or explicit focusTodaySignal bump;
+  // otherwise restore the user's running-session scroll position within Organizza.
+  useEffect(() => {
+    const focusIncremented = focusTodaySignal > prevFocusSignalRef.current;
+    prevFocusSignalRef.current = focusTodaySignal;
+
+    const shouldLandOnToday = focusIncremented || !sessionUiState.organizeHasInitializedToday;
+    if (shouldLandOnToday) {
+      sessionUiState.organizeHasInitializedToday = true;
+      setRangeStartIso(todayIso);
+      const timer = window.setTimeout(() => {
+        const container = scrollContainerRef.current;
+        const el = container?.querySelector('[data-today-card="true"]') as HTMLElement | null;
+        if (el && container) {
+          const nextTop = Math.max(0, el.offsetTop - container.offsetTop - 4);
+          container.scrollTop = nextTop;
+          sessionUiState.organizeScrollTop = nextTop;
+        } else if (container) {
+          container.scrollTo({ top: 0, behavior: 'auto' });
+          sessionUiState.organizeScrollTop = 0;
+        }
+      }, 45);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (sessionUiState.organizeScrollTop !== null) {
+      const targetTop = sessionUiState.organizeScrollTop;
+      const timer = window.setTimeout(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = targetTop;
+        }
+      }, 25);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
   }, [focusTodaySignal, todayIso]);
 
   const resetOrgDragState = () => {
@@ -923,6 +965,9 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
           {/* Vertical Scrollable Calendar Viewport (Giornaliera vs Settimanale 2-column 6-card grid) */}
           <div
             ref={scrollContainerRef}
+            onScroll={(e) => {
+              sessionUiState.organizeScrollTop = e.currentTarget.scrollTop;
+            }}
             className={
               viewMode === 'weekly'
                 ? 'h-[640px] sm:h-[700px] overflow-y-auto pr-0.5 grid grid-cols-2 gap-1.5 content-start items-start'
@@ -1065,7 +1110,7 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                               data-org-phase={phase.key}
                               className={phaseIdx > 0 ? 'mt-2 space-y-1' : 'space-y-1'}
                             >
-                              {slotItems.map((item) => {
+                              {slotItems.map((item, slotIdx) => {
                                 const isDragged = draggedOrgId === item.id;
                                 const isInsertBefore =
                                   draggedOrgId !== null &&
@@ -1252,22 +1297,50 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                                           </a>
                                         )}
 
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setDuplicateOrgItem(item);
-                                            setDupDate(item.date);
-                                            setDupPhase(item.phase);
-                                            setDupRepeatMode('none');
-                                            setDupRepeatCount(3);
-                                          }}
-                                          aria-label={`Duplica "${item.text}"`}
-                                          title="Duplica in data e fase"
-                                          className="h-4 w-4 inline-flex items-center justify-center rounded border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)]"
-                                        >
-                                          <CopyPlus className="h-2.5 w-2.5" aria-hidden="true" />
-                                        </button>
+                                        <div className="inline-flex items-center gap-0.5">
+                                          <button
+                                            type="button"
+                                            disabled={slotIdx === 0}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              onMoveOrganizeStep(item.id, -1);
+                                            }}
+                                            aria-label={`Sposta su "${item.text}"`}
+                                            title="Sposta su"
+                                            className="h-4 w-4 inline-flex items-center justify-center rounded border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-text-muted)] hover:text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] disabled:opacity-30 transition-colors"
+                                          >
+                                            <ArrowUp className="h-2.5 w-2.5" aria-hidden="true" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={slotIdx === slotItems.length - 1}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              onMoveOrganizeStep(item.id, 1);
+                                            }}
+                                            aria-label={`Sposta giù "${item.text}"`}
+                                            title="Sposta giù"
+                                            className="h-4 w-4 inline-flex items-center justify-center rounded border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-text-muted)] hover:text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] disabled:opacity-30 transition-colors"
+                                          >
+                                            <ArrowDown className="h-2.5 w-2.5" aria-hidden="true" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setDuplicateOrgItem(item);
+                                              setDupDate(item.date);
+                                              setDupPhase(item.phase);
+                                              setDupRepeatMode('none');
+                                              setDupRepeatCount(3);
+                                            }}
+                                            aria-label={`Duplica "${item.text}"`}
+                                            title="Duplica in data e fase"
+                                            className="h-4 w-4 inline-flex items-center justify-center rounded border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)]"
+                                          >
+                                            <CopyPlus className="h-2.5 w-2.5" aria-hidden="true" />
+                                          </button>
+                                        </div>
                                       </div>
                                     </div>
                                   </React.Fragment>
@@ -1434,7 +1507,7 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                           {/* Readable Full-Size Note Rows matching Da Fare */}
                           {hasNotes && (
                             <div className="mt-1 space-y-1">
-                              {slotItems.map((item) => {
+                              {slotItems.map((item, slotIdx) => {
                                 const isDragged = draggedOrgId === item.id;
                                 const isInsertBefore =
                                   draggedOrgId !== null &&
@@ -1621,22 +1694,50 @@ export const OrganizzaSubsection: React.FC<OrganizzaSubsectionProps> = ({
                                         </a>
                                       )}
 
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setDuplicateOrgItem(item);
-                                          setDupDate(item.date);
-                                          setDupPhase(item.phase);
-                                          setDupRepeatMode('none');
-                                          setDupRepeatCount(3);
-                                        }}
-                                        aria-label={`Duplica "${item.text}"`}
-                                        title="Duplica in data e fase"
-                                        className="h-6 w-6 inline-flex items-center justify-center rounded-md border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] shrink-0 transition-colors"
-                                      >
-                                        <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                                      </button>
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          disabled={slotIdx === 0}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onMoveOrganizeStep(item.id, -1);
+                                          }}
+                                          aria-label={`Sposta su "${item.text}"`}
+                                          title="Sposta su"
+                                          className="h-6 w-5 inline-flex items-center justify-center rounded-md border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-text-muted)] hover:text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] disabled:opacity-30 transition-colors"
+                                        >
+                                          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={slotIdx === slotItems.length - 1}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onMoveOrganizeStep(item.id, 1);
+                                          }}
+                                          aria-label={`Sposta giù "${item.text}"`}
+                                          title="Sposta giù"
+                                          className="h-6 w-5 inline-flex items-center justify-center rounded-md border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-text-muted)] hover:text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] disabled:opacity-30 transition-colors"
+                                        >
+                                          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setDuplicateOrgItem(item);
+                                            setDupDate(item.date);
+                                            setDupPhase(item.phase);
+                                            setDupRepeatMode('none');
+                                            setDupRepeatCount(3);
+                                          }}
+                                          aria-label={`Duplica "${item.text}"`}
+                                          title="Duplica in data e fase"
+                                          className="h-6 w-6 inline-flex items-center justify-center rounded-md border border-[var(--todo-chip-border)] bg-[var(--todo-surface)] text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] shrink-0 transition-colors"
+                                        >
+                                          <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                                        </button>
+                                      </div>
                                     </div>
                                   </React.Fragment>
                                 );

@@ -19,6 +19,12 @@ import {
 } from '../utils/dateUtils';
 import { exportSingleDayNotes } from '../utils/exportReports';
 import { NOTE_COLOR_LIST, NOTE_COLORS } from '../utils/noteColors';
+import {
+  SENSATION_DIMENSIONS,
+  formatSensationScore,
+  getFullSixSensationScores,
+  getSensationScoreVisual,
+} from '../utils/sensationDimensions';
 
 export type DailyZoomLevel = 'full' | 'sensations' | 'overview';
 
@@ -238,9 +244,9 @@ export const DailyNoteCard: React.FC<DailyNoteCardProps> = ({
         </div>
       </div>
 
-      {/* Overall Day Mood/Stress Summary (hidden at overview zoom to focus purely on colors & hours) */}
+      {/* Overall Day Mood/Stress Summary (only in 'full' zoom; 'sensations' shows strictly the 6 scores) */}
       {!compact &&
-        zoomLevel !== 'overview' &&
+        zoomLevel === 'full' &&
         dailyNote.dailySummaryBullets &&
         dailyNote.dailySummaryBullets.length > 0 && (
           <div className="mt-3.5 rounded-2xl border border-[var(--app-accent-soft-border)] bg-[var(--app-card-alt)] p-3.5">
@@ -426,60 +432,84 @@ export const DailyNoteCard: React.FC<DailyNoteCardProps> = ({
                   )}
                 </div>
 
-                {/* Highlighted Text Block (hidden at 'sensations' zoom level — text drops first) */}
+                {/* Entry body: 'sensations' shows ONLY the 6 sensation scores; 'full' shows transcript + descriptive bullets */}
                 <button
                   type="button"
                   onClick={() => onSelectEntry(dailyNote, entry)}
                   className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] rounded-xl"
                 >
                   {zoomLevel === 'sensations' && !compact ? (
-                    <div
-                      className={`rounded-xl px-3 py-2 flex items-center justify-between gap-2 ${colMeta.highlightClass}`}
-                    >
-                      <span className="text-xs font-medium opacity-85">
-                        {entry.bullets && entry.bullets.length > 0
-                          ? `${entry.bullets.length} ${entry.bullets.length === 1 ? 'sensazione rilevata' : 'sensazioni rilevate'}`
-                          : 'Nessuna sensazione (tocca per vedere il testo)'}
-                      </span>
-                      <span className="font-mono text-[11px] opacity-75 tabular-nums">
-                        {entry.time}
-                      </span>
-                    </div>
+                    (() => {
+                      const sixScores = getFullSixSensationScores(entry);
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                          {SENSATION_DIMENSIONS.map((dim) => {
+                            const val = sixScores[dim.key];
+                            const vis = getSensationScoreVisual(val);
+                            return (
+                              <div
+                                key={dim.key}
+                                className={`flex items-center justify-between gap-1.5 rounded-xl border px-2.5 py-1.5 ${vis.badgeBgClass} ${vis.badgeBorderClass}`}
+                              >
+                                <span className="inline-flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full shrink-0 border border-black/15"
+                                    style={{ background: vis.background }}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-[11px] font-medium text-[var(--app-text)] truncate">
+                                    {dim.shortLabel}
+                                  </span>
+                                </span>
+                                <span
+                                  className="font-mono text-xs font-bold tabular-nums shrink-0"
+                                  style={{ color: vis.textColor }}
+                                >
+                                  {formatSensationScore(val)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()
                   ) : (
-                    <div
-                      className={`rounded-xl transition-colors ${colMeta.highlightClass} ${
-                        compact ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'
-                      }`}
-                    >
-                      {entry.transcript ? (
-                        <p
-                          className={`whitespace-pre-line leading-relaxed ${
-                            compact ? 'line-clamp-2 text-xs' : 'text-sm'
-                          }`}
-                        >
-                          {entry.transcript}
-                        </p>
-                      ) : (
-                        <p className="text-xs italic opacity-75">
-                          Solo audio registrato — tocca per ascoltare o trascrivere
-                        </p>
-                      )}
-                    </div>
-                  )}
+                    <>
+                      <div
+                        className={`rounded-xl transition-colors ${colMeta.highlightClass} ${
+                          compact ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'
+                        }`}
+                      >
+                        {entry.transcript ? (
+                          <p
+                            className={`whitespace-pre-line leading-relaxed ${
+                              compact ? 'line-clamp-2 text-xs' : 'text-sm'
+                            }`}
+                          >
+                            {entry.transcript}
+                          </p>
+                        ) : (
+                          <p className="text-xs italic opacity-75">
+                            Solo audio registrato — tocca per ascoltare o trascrivere
+                          </p>
+                        )}
+                      </div>
 
-                  {/* Mood / Stress / Sensations Bullet Synthesis for this Entry */}
-                  {!compact && entry.bullets && entry.bullets.length > 0 && (
-                    <ul className="mt-2 space-y-1 pl-1 text-xs text-[var(--app-text-muted)]">
-                      {entry.bullets.map((bullet, bIdx) => (
-                        <li key={bIdx} className="flex items-start gap-2">
-                          <span
-                            className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--app-accent)] shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span>{bullet}</span>
-                        </li>
-                      ))}
-                    </ul>
+                      {/* Mood / Stress / Sensations Bullet Synthesis for this Entry */}
+                      {!compact && entry.bullets && entry.bullets.length > 0 && (
+                        <ul className="mt-2 space-y-1 pl-1 text-xs text-[var(--app-text-muted)]">
+                          {entry.bullets.map((bullet, bIdx) => (
+                            <li key={bIdx} className="flex items-start gap-2">
+                              <span
+                                className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--app-accent)] shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{bullet}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
                   )}
                 </button>
               </div>

@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { blobToBase64 } from '../hooks/useVoiceRecorder';
-import type { DailyNote, NoteColor, NoteEntry } from '../types/note';
+import type { DailyNote, EntryDimensionScores, NoteColor, NoteEntry } from '../types/note';
 import { fetchApiJsonWithRetry } from '../utils/apiError';
 import { deleteAudioClip, getAudioClip } from '../utils/audioStorage';
 import { startBackgroundSession } from '../utils/backgroundKeepAlive';
@@ -28,8 +28,14 @@ import {
 import { getNekoForDate } from '../utils/nekoCatalog';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
 import { extractRemindersLocally, mergeReminders } from '../utils/reminderExtractor';
+import {
+  analyzeEntrySensationDimensions,
+  inferNoteColorFromDimensionScores,
+  sanitizeDimensionScores,
+} from '../utils/sensationDimensions';
 import { fetchTranscribeWithDebug } from '../utils/transcribeDebugLog';
 import { CatIllustration } from './CatIllustration';
+import { SensationScoreSelector } from './SensationScoreSelector';
 
 interface NoteEditorModalProps {
   dailyNote: DailyNote;
@@ -63,6 +69,9 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       ? entry.bullets.map((b) => String(b ?? ''))
       : []
   );
+  const [dimensionScores, setDimensionScores] = useState<EntryDimensionScores>(
+    () => sanitizeDimensionScores(entry.dimensionScores) ?? {}
+  );
   const [reminders, setReminders] = useState<string[]>(() =>
     Array.isArray(entry.reminders)
       ? entry.reminders.map((r) => String(r ?? ''))
@@ -79,7 +88,10 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
   const [confirmDeleteAudio, setConfirmDeleteAudio] = useState(false);
   const [isDeletingAudio, setIsDeletingAudio] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [recalculatingScope, setRecalculatingScope] = useState<
+    'all' | 'color' | 'sensations' | null
+  >(null);
+  const isSynthesizing = recalculatingScope !== null;
   const [aiError, setAiError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -135,15 +147,21 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
 
   const handleRegenerateMoodBullets = async (alsoUpdateColor = true) => {
     const safeTranscript = (transcript || '').trim();
-    if (!safeTranscript) return;
-    setIsSynthesizing(true);
+    if (!safeTranscript) {
+      if (audioBlob && !audioDeleted) {
+        await handleTranscribeSavedAudio();
+      }
+      return;
+    }
+    setRecalculatingScope(alsoUpdateColor ? 'all' : 'sensations');
     setAiError(null);
-    const releaseKeepAlive = startBackgroundSession('Analisi sensazioni in corso');
+    const releaseKeepAlive = startBackgroundSession('Ricalcolo completo AI in corso');
     try {
       const { response: res, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         reminders?: unknown;
         suggestedColor?: unknown;
+        dimensionScores?: unknown;
         quota?: unknown;
       }>('/api/notes/summarize-mood', {
         method: 'POST',
@@ -154,30 +172,152 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
         publishQuotaSnapshot(data.quota);
       }
       if (!res.ok) {
-        throw new Error(data.error || 'Impossibile generare la sintesi.');
+        throw new Error(data.error || 'Impossibile ricalcolare con AI.');
       }
       const nextBullets = Array.isArray(data.bullets)
         ? data.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
         : bullets;
       setBullets(nextBullets);
-      if (autoExtractReminders) {
-        setReminders(mergeReminders(data.reminders, safeTranscript));
-      }
+
+      let nextColor = color;
       if (alsoUpdateColor) {
         if (
           typeof data.suggestedColor === 'string' &&
           VALID_NOTE_COLORS.includes(data.suggestedColor as NoteColor)
         ) {
-          setColor(data.suggestedColor as NoteColor);
+          nextColor = data.suggestedColor as NoteColor;
         } else {
-          setColor(inferNoteColorFromText(safeTranscript, nextBullets));
+          nextColor = inferNoteColorFromText(safeTranscript, nextBullets);
         }
+        setColor(nextColor);
+      }
+
+      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+      const inferredScores = analyzeEntrySensationDimensions({
+        ...entry,
+        color: nextColor,
+        transcript: safeTranscript,
+        bullets: nextBullets,
+        dimensionScores: undefined,
+      });
+      const mergedScores = sanitizeDimensionScores({
+        ...inferredScores,
+        ...aiDimScores,
+      });
+      if (mergedScores) {
+        setDimensionScores(mergedScores);
+      }
+      if (autoExtractReminders) {
+        setReminders(mergeReminders(data.reminders, safeTranscript));
       }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Errore nella sintesi.');
+      setAiError(err instanceof Error ? err.message : 'Errore nel ricalcolo AI.');
     } finally {
       releaseKeepAlive();
-      setIsSynthesizing(false);
+      setRecalculatingScope(null);
+    }
+  };
+
+  const handleRecalculateColorOnly = async () => {
+    const safeTranscript = (transcript || '').trim();
+    const hasExplicitScores = Object.keys(dimensionScores).length > 0;
+
+    if (!safeTranscript) {
+      if (hasExplicitScores) {
+        setColor(inferNoteColorFromDimensionScores(dimensionScores));
+        setAiError(null);
+      }
+      return;
+    }
+
+    setRecalculatingScope('color');
+    setAiError(null);
+    const releaseKeepAlive = startBackgroundSession('Calcolo colore AI in corso');
+    try {
+      const { response: res, data } = await fetchApiJsonWithRetry<{
+        suggestedColor?: unknown;
+        quota?: unknown;
+        error?: string;
+      }>('/api/notes/summarize-mood', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: safeTranscript, isDailyOverview: false }),
+      });
+      if (data?.quota) {
+        publishQuotaSnapshot(data.quota);
+      }
+      if (!res.ok) {
+        throw new Error(data.error || 'Impossibile calcolare il colore con AI.');
+      }
+
+      let nextColor: NoteColor;
+      if (
+        typeof data.suggestedColor === 'string' &&
+        VALID_NOTE_COLORS.includes(data.suggestedColor as NoteColor)
+      ) {
+        nextColor = data.suggestedColor as NoteColor;
+      } else {
+        nextColor = inferNoteColorFromText(safeTranscript, bullets);
+      }
+      setColor(nextColor);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Errore nel calcolo del colore.');
+    } finally {
+      releaseKeepAlive();
+      setRecalculatingScope(null);
+    }
+  };
+
+  const handleRecalculateSensationsOnly = async () => {
+    const safeTranscript = (transcript || '').trim();
+    if (!safeTranscript) return;
+
+    setRecalculatingScope('sensations');
+    setAiError(null);
+    const releaseKeepAlive = startBackgroundSession('Ricalcolo sensazioni AI in corso');
+    try {
+      const { response: res, data } = await fetchApiJsonWithRetry<{
+        bullets?: unknown;
+        dimensionScores?: unknown;
+        quota?: unknown;
+        error?: string;
+      }>('/api/notes/summarize-mood', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: safeTranscript, isDailyOverview: false }),
+      });
+      if (data?.quota) {
+        publishQuotaSnapshot(data.quota);
+      }
+      if (!res.ok) {
+        throw new Error(data.error || 'Impossibile ricalcolare le sensazioni con AI.');
+      }
+
+      const nextBullets = Array.isArray(data.bullets)
+        ? data.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
+        : bullets;
+      setBullets(nextBullets);
+
+      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+      const inferredScores = analyzeEntrySensationDimensions({
+        ...entry,
+        color,
+        transcript: safeTranscript,
+        bullets: nextBullets,
+        dimensionScores: undefined,
+      });
+      const mergedScores = sanitizeDimensionScores({
+        ...inferredScores,
+        ...aiDimScores,
+      });
+      if (mergedScores) {
+        setDimensionScores(mergedScores);
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Errore nel ricalcolo sensazioni.');
+    } finally {
+      releaseKeepAlive();
+      setRecalculatingScope(null);
     }
   };
 
@@ -195,6 +335,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
         bullets?: unknown;
         reminders?: unknown;
         suggestedColor?: unknown;
+        dimensionScores?: unknown;
         quota?: unknown;
       }>({
         endpoint: '/api/notes/transcribe',
@@ -225,17 +366,35 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
           ? data.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
           : bullets;
       setBullets(nextBullets);
-      if (autoExtractReminders) {
-        setReminders(mergeReminders(data.reminders, nextTranscript));
-      }
 
+      let nextColor: NoteColor;
       if (
         typeof data.suggestedColor === 'string' &&
         VALID_NOTE_COLORS.includes(data.suggestedColor as NoteColor)
       ) {
-        setColor(data.suggestedColor as NoteColor);
+        nextColor = data.suggestedColor as NoteColor;
       } else {
-        setColor(inferNoteColorFromText(nextTranscript, nextBullets));
+        nextColor = inferNoteColorFromText(nextTranscript, nextBullets);
+      }
+      setColor(nextColor);
+
+      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+      const inferredScores = analyzeEntrySensationDimensions({
+        ...entry,
+        color: nextColor,
+        transcript: nextTranscript,
+        bullets: nextBullets,
+        dimensionScores: undefined,
+      });
+      const mergedScores = sanitizeDimensionScores({
+        ...inferredScores,
+        ...aiDimScores,
+      });
+      if (mergedScores) {
+        setDimensionScores(mergedScores);
+      }
+      if (autoExtractReminders) {
+        setReminders(mergeReminders(data.reminders, nextTranscript));
       }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
@@ -250,17 +409,27 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     }
   };
 
+  const fallbackComputedScores = analyzeEntrySensationDimensions({
+    ...entry,
+    color,
+    transcript,
+    bullets,
+    dimensionScores: undefined,
+  });
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const safeTranscript = (transcript || '').trim();
     const cleanedBullets = bullets.map((b) => (b || '').trim()).filter(Boolean);
     const cleanedReminders = reminders.map((r) => (r || '').trim()).filter(Boolean);
+    const cleanedDimensionScores = sanitizeDimensionScores(dimensionScores);
     onSaveEntry(dailyNote.date, date || dailyNote.date, {
       ...entry,
       time: time || entry.time,
       color,
       transcript: safeTranscript,
       bullets: cleanedBullets,
+      dimensionScores: cleanedDimensionScores,
       reminders: cleanedReminders,
       ...(entry.audioMetadata
         ? {
@@ -359,20 +528,54 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
 
           {/* Per-Entry Highlight Color Selector (5 colors + AI suggest) */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--app-text-muted)]">
                 <Highlighter className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
                 Colore sensazione
               </span>
-              <button
-                type="button"
-                disabled={isSynthesizing || !(transcript || '').trim()}
-                onClick={() => handleRegenerateMoodBullets(true)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--app-accent)] hover:underline disabled:opacity-40"
-              >
-                <Sparkles className="h-3 w-3" aria-hidden="true" />
-                Ricalcola colore con AI
-              </button>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  disabled={
+                    isSynthesizing ||
+                    isTranscribing ||
+                    (!(transcript || '').trim() && Object.keys(dimensionScores).length === 0)
+                  }
+                  onClick={() => void handleRecalculateColorOnly()}
+                  title={
+                    (transcript || '').trim()
+                      ? 'Ricalcola solo il colore dal testo con AI'
+                      : Object.keys(dimensionScores).length > 0
+                        ? 'Calcola il colore generale dai punteggi sensazioni'
+                        : 'Serve un testo o dei punteggi sensazioni per calcolare il colore'
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--app-text-muted)] hover:border-[var(--app-accent-soft-border)] hover:text-[var(--app-accent-text)] disabled:opacity-40 transition-colors"
+                >
+                  {recalculatingScope === 'color' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  Ricalcola colore
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    isSynthesizing ||
+                    isTranscribing ||
+                    (!(transcript || '').trim() && !(audioBlob && !audioDeleted))
+                  }
+                  onClick={() => void handleRegenerateMoodBullets(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--app-accent-text)] hover:border-[var(--app-accent)] disabled:opacity-40 transition-colors"
+                >
+                  {recalculatingScope === 'all' || isTranscribing ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  Ricalcola tutto con AI
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {NOTE_COLOR_LIST.map((col) => {
@@ -401,6 +604,20 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
             <p className="mt-1.5 text-[11px] text-[var(--app-text-subtle)]">
               Attuale: <strong className="text-[var(--app-text)]">{activeColorMeta.label}</strong> ({activeColorMeta.valenceLabel})
             </p>
+
+            {/* 6 Sensation Dimension Scores below Colore sensazione */}
+            <div className="mt-3.5 pt-3.5 border-t border-[var(--app-divider)]">
+              <SensationScoreSelector
+                scores={dimensionScores}
+                fallbackScores={fallbackComputedScores}
+                allowAutoReset
+                disabled={isSynthesizing || isTranscribing}
+                onChange={setDimensionScores}
+                onRecalculateSensationsAi={() => void handleRecalculateSensationsOnly()}
+                canRecalculateSensationsAi={Boolean((transcript || '').trim())}
+                recalculatingSensations={recalculatingScope === 'sensations'}
+              />
+            </div>
           </div>
 
           {/* Highlighted Transcript Textarea */}
@@ -427,11 +644,11 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={isSynthesizing || !(transcript || '').trim()}
-                  onClick={() => handleRegenerateMoodBullets(true)}
+                  disabled={isSynthesizing || isTranscribing || !(transcript || '').trim()}
+                  onClick={() => void handleRecalculateSensationsOnly()}
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] disabled:opacity-50 transition-colors"
                 >
-                  {isSynthesizing ? (
+                  {recalculatingScope === 'sensations' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />

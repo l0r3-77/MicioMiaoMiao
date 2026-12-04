@@ -15,7 +15,12 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import { DailyAgendaView, MonthlyAgendaView, WeeklyAgendaView } from './components/AgendaViews';
+import {
+  DailyAgendaView,
+  MonthlyAgendaView,
+  WeeklyAgendaView,
+  scrollToAgendaDayLanding,
+} from './components/AgendaViews';
 import { CatIllustration } from './components/CatIllustration';
 import {
   CustomizableSectionStack,
@@ -82,6 +87,8 @@ import {
 } from './utils/clipboardHelper';
 import { publishQuotaSnapshot } from './utils/quotaTracker';
 import { extractRemindersLocally } from './utils/reminderExtractor';
+import { sanitizeDimensionScores } from './utils/sensationDimensions';
+import { sessionUiState } from './utils/sessionUiState';
 import { applyThemeToDocument, subscribeSystemThemeChanges } from './utils/themeSystem';
 
 const STORAGE_KEY = 'agendavoce_daily_notes_v2';
@@ -143,6 +150,7 @@ function sanitizeColor(value: unknown): NoteColor {
 }
 
 function sanitizeEntry(raw: Record<string, unknown>, fallbackNow: string): NoteEntry {
+  const dimensionScores = sanitizeDimensionScores(raw.dimensionScores);
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : crypto.randomUUID(),
     time: typeof raw.time === 'string' && raw.time ? raw.time : '09:00',
@@ -150,6 +158,7 @@ function sanitizeEntry(raw: Record<string, unknown>, fallbackNow: string): NoteE
     bullets: Array.isArray(raw.bullets)
       ? raw.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
       : [],
+    ...(dimensionScores ? { dimensionScores } : {}),
     ...(Array.isArray(raw.reminders)
       ? {
           reminders: raw.reminders.map((r) => String(r ?? '').trim()).filter(Boolean),
@@ -1057,29 +1066,75 @@ export default function App() {
 
 
 
-  const selectDesktopAgendaMode = (mode: AgendaViewMode) => {
-    if (mode === 'week') {
-      setSelectedDate(getAgendaDefaultDateISO());
+  const isRestoringScrollRef = useRef(false);
+
+  const getActiveScrollKey = useCallback((): string => {
+    const isDesktop =
+      typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
+    if (isDesktop) {
+      return `d_${desktopSection}`;
     }
+    return mobileTab === 'agenda' ? `m_agenda_${agendaMode}` : `m_${mobileTab}`;
+  }, [desktopSection, mobileTab, agendaMode]);
+
+  // Continuously save vertical scroll position for the active section (session-only memory)
+  useEffect(() => {
+    const handleScroll = () => {
+      if (isRestoringScrollRef.current) return;
+      const key = getActiveScrollKey();
+      sessionUiState.sectionScrollY[key] = window.scrollY;
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [getActiveScrollKey]);
+
+  // Land directly on the selected day when opening Agenda for the first time (or if not yet landed),
+  // and restore exact per-section scroll position across section switches within the running session.
+  useEffect(() => {
+    const isDesktop =
+      typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
+    const isAgendaVisible = isDesktop
+      ? desktopSection === 'day' || desktopSection === 'week' || desktopSection === 'month'
+      : mobileTab === 'agenda';
+
+    const key = getActiveScrollKey();
+    isRestoringScrollRef.current = true;
+
+    const timer = window.setTimeout(() => {
+      if (isAgendaVisible) {
+        const hasLandedMode = sessionUiState.agendaHasLanded[agendaMode];
+        const savedY = sessionUiState.sectionScrollY[key];
+        if (!hasLandedMode || savedY === undefined || savedY < 10) {
+          sessionUiState.agendaHasLanded[agendaMode] = true;
+          sessionUiState.agendaLastLandedDate[agendaMode] = selectedDate;
+          scrollToAgendaDayLanding('auto');
+          window.setTimeout(() => {
+            sessionUiState.sectionScrollY[key] = window.scrollY;
+            isRestoringScrollRef.current = false;
+          }, 90);
+          return;
+        }
+        window.scrollTo({ top: savedY, behavior: 'auto' });
+      } else {
+        const savedY = sessionUiState.sectionScrollY[key] ?? 0;
+        window.scrollTo({ top: savedY, behavior: 'auto' });
+      }
+      window.setTimeout(() => {
+        isRestoringScrollRef.current = false;
+      }, 60);
+    }, 35);
+
+    return () => {
+      window.clearTimeout(timer);
+      isRestoringScrollRef.current = false;
+    };
+  }, [desktopSection, mobileTab, agendaMode, getActiveScrollKey]);
+
+  const selectDesktopAgendaMode = (mode: AgendaViewMode) => {
     setAgendaMode(mode);
     setDesktopSection(mode);
     setMobileTab('agenda');
     setTodoSubMenuOpen(false);
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          const controlsEl = document.querySelector<HTMLElement>('[data-agenda-controls="true"]');
-          if (!controlsEl) return;
-          const headerEl = document.querySelector<HTMLElement>('header');
-          const headerHeight = headerEl ? headerEl.getBoundingClientRect().height : 56;
-          const rect = controlsEl.getBoundingClientRect();
-          if (rect.top < headerHeight + 4 || rect.top > window.innerHeight * 0.55) {
-            const targetTop = Math.max(0, window.scrollY + rect.top - headerHeight - 10);
-            window.scrollTo({ top: targetTop, behavior: 'auto' });
-          }
-        });
-      });
-    }
   };
 
   const swipeStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
@@ -1098,9 +1153,6 @@ export default function App() {
       if (nextTab === 'record') {
         setMobileTab('record');
       } else if (nextTab === 'agenda') {
-        if (agendaMode === 'week') {
-          setSelectedDate(getAgendaDefaultDateISO());
-        }
         setMobileTab('agenda');
         if (
           desktopSection === 'stats' ||
@@ -1120,7 +1172,6 @@ export default function App() {
         setMobileTab(nextTab);
         setDesktopSection(nextTab);
       }
-      window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
 
@@ -1940,9 +1991,6 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              if (mobileTab !== 'agenda' && agendaMode === 'week') {
-                setSelectedDate(getAgendaDefaultDateISO());
-              }
               setMobileTab('agenda');
               setTodoSubMenuOpen(false);
               if (

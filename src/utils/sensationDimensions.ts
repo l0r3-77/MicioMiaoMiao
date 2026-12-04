@@ -1,13 +1,12 @@
-import type { NoteColor, NoteEntry } from '../types/note';
-import { NOTE_COLORS } from './noteColors';
+import type {
+  EntryDimensionScores,
+  NoteColor,
+  NoteEntry,
+  SensationDimensionKey,
+} from '../types/note';
+import { NEGATIVE_SPLIT_GRADIENT, NOTE_COLORS } from './noteColors';
 
-export type SensationDimensionKey =
-  | 'umore'
-  | 'energia_mentale'
-  | 'energia_fisica'
-  | 'stress'
-  | 'ansia'
-  | 'focus';
+export type { EntryDimensionScores, SensationDimensionKey };
 
 export interface SensationDimensionMeta {
   key: SensationDimensionKey;
@@ -371,7 +370,114 @@ function scoreGenericDescriptorInLabeledClause(
   return null;
 }
 
-export type EntryDimensionScores = Partial<Record<SensationDimensionKey, number>>;
+export const SENSATION_DIMENSION_KEYS: SensationDimensionKey[] = [
+  'umore',
+  'energia_mentale',
+  'energia_fisica',
+  'stress',
+  'ansia',
+  'focus',
+];
+
+export function roundSensationScore(value: number): number {
+  const clamped = clampValenceScore(value);
+  return Math.round(clamped * 10) / 10;
+}
+
+export function sanitizeDimensionScores(raw: unknown): EntryDimensionScores | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: EntryDimensionScores = {};
+  let hasAny = false;
+  for (const key of SENSATION_DIMENSION_KEYS) {
+    const val = src[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = roundSensationScore(val);
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
+
+export function formatSensationScore(score: number): string {
+  const rounded = roundSensationScore(score);
+  if (Math.abs(rounded) < 0.05) return '0';
+  const absFixed = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return rounded > 0 ? `+${absFixed}` : absFixed;
+}
+
+export function getSensationScoreVisual(score: number): {
+  background: string;
+  textColor: string;
+  badgeBgClass: string;
+  badgeBorderClass: string;
+} {
+  const s = clampValenceScore(score);
+  if (s >= 1.5) {
+    return {
+      background: '#0EA5E9',
+      textColor: '#0284C7',
+      badgeBgClass: 'bg-sky-500/15',
+      badgeBorderClass: 'border-sky-400/50',
+    };
+  }
+  if (s >= 0.5) {
+    return {
+      background: '#7DD3FC',
+      textColor: '#0EA5E9',
+      badgeBgClass: 'bg-sky-300/20',
+      badgeBorderClass: 'border-sky-300/60',
+    };
+  }
+  if (s > -0.5) {
+    return {
+      background: '#F59E0B',
+      textColor: '#D97706',
+      badgeBgClass: 'bg-amber-400/15',
+      badgeBorderClass: 'border-amber-400/55',
+    };
+  }
+  if (s > -1.5) {
+    return {
+      background: '#FB7185',
+      textColor: '#E11D48',
+      badgeBgClass: 'bg-rose-400/15',
+      badgeBorderClass: 'border-rose-300/60',
+    };
+  }
+  return {
+    background: NEGATIVE_SPLIT_GRADIENT,
+    textColor: '#DC2626',
+    badgeBgClass: 'bg-red-500/15',
+    badgeBorderClass: 'border-red-400/55',
+  };
+}
+
+export function inferNoteColorFromDimensionScores(scores: EntryDimensionScores): NoteColor {
+  const vals = SENSATION_DIMENSION_KEYS.map((k) => scores[k]).filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v)
+  );
+  if (vals.length === 0) return 'amber';
+  const umore = typeof scores.umore === 'number' ? scores.umore : undefined;
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const combined = typeof umore === 'number' ? umore * 0.45 + avg * 0.55 : avg;
+
+  if (combined >= 1.45) return 'celeste';
+  if (combined >= 0.5) return 'sky';
+  if (combined > -0.5) return 'amber';
+  if (combined > -1.45) return 'light_red';
+  // Distinguish -2 red (high stress/anxiety) vs anthracite (drained mental/physical energy)
+  const stressAnsia = [scores.stress, scores.ansia].filter(
+    (v): v is number => typeof v === 'number'
+  );
+  const energyVals = [scores.energia_mentale, scores.energia_fisica].filter(
+    (v): v is number => typeof v === 'number'
+  );
+  const minStress = stressAnsia.length > 0 ? Math.min(...stressAnsia) : 0;
+  const minEnergy = energyVals.length > 0 ? Math.min(...energyVals) : 0;
+  if (minEnergy < minStress - 0.3) return 'anthracite';
+  return 'red';
+}
 
 export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensionScores {
   const accum: Record<SensationDimensionKey, { sum: number; weight: number }> = {
@@ -540,7 +646,38 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
     }
   }
 
+  if (entry.dimensionScores && typeof entry.dimensionScores === 'object') {
+    for (const dim of SENSATION_DIMENSION_KEYS) {
+      const explicitVal = entry.dimensionScores[dim];
+      if (typeof explicitVal === 'number' && Number.isFinite(explicitVal)) {
+        result[dim] = roundSensationScore(explicitVal);
+      }
+    }
+  }
+
   return result;
+}
+
+export function getFullSixSensationScores(
+  entry: NoteEntry
+): Record<SensationDimensionKey, number> {
+  const analyzed = analyzeEntrySensationDimensions(entry);
+  const colorMeta = NOTE_COLORS[entry.color] || NOTE_COLORS.amber;
+  const fallbackVal = roundSensationScore(colorMeta.valenceScore);
+  return {
+    umore: analyzed.umore !== undefined ? roundSensationScore(analyzed.umore) : fallbackVal,
+    energia_mentale:
+      analyzed.energia_mentale !== undefined
+        ? roundSensationScore(analyzed.energia_mentale)
+        : fallbackVal,
+    energia_fisica:
+      analyzed.energia_fisica !== undefined
+        ? roundSensationScore(analyzed.energia_fisica)
+        : fallbackVal,
+    stress: analyzed.stress !== undefined ? roundSensationScore(analyzed.stress) : fallbackVal,
+    ansia: analyzed.ansia !== undefined ? roundSensationScore(analyzed.ansia) : fallbackVal,
+    focus: analyzed.focus !== undefined ? roundSensationScore(analyzed.focus) : fallbackVal,
+  };
 }
 
 const DIMENSION_DESCRIPTORS: Record<

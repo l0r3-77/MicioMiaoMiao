@@ -17,6 +17,12 @@ import {
 } from '../utils/dateUtils';
 import type { LayoutSectionKey, SectionLayoutState } from '../utils/layoutPreferences';
 import { NOTE_COLORS } from '../utils/noteColors';
+import {
+  SENSATION_DIMENSIONS,
+  formatSensationScore,
+  getFullSixSensationScores,
+  getSensationScoreVisual,
+} from '../utils/sensationDimensions';
 import { computeDayColorBreakdown } from '../utils/timeWeighting';
 import { CHIBI_CAT_MASCOTS, getNekoForDate } from '../utils/nekoCatalog';
 import { CatIllustration } from './CatIllustration';
@@ -25,6 +31,21 @@ import {
   type CustomizableBlockItem,
 } from './CustomizableSectionStack';
 import { DailyNoteCard, type DailyZoomLevel } from './NoteCard';
+
+export function scrollToAgendaDayLanding(behavior: ScrollBehavior = 'smooth'): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>('[data-agenda-day-landing="true"]');
+      if (!target) return;
+      const headerEl = document.querySelector<HTMLElement>('header');
+      const headerHeight = headerEl ? headerEl.getBoundingClientRect().height : 52;
+      const rect = target.getBoundingClientRect();
+      const top = Math.max(0, window.scrollY + rect.top - headerHeight - 8);
+      window.scrollTo({ top, behavior });
+    });
+  });
+}
 
 interface SharedAgendaProps {
   dailyNotes: DailyNote[];
@@ -285,7 +306,10 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => onSelectDate(addDaysISO(selectedDate, -1))}
+                onClick={() => {
+                  onSelectDate(addDaysISO(selectedDate, -1));
+                  scrollToAgendaDayLanding('smooth');
+                }}
                 aria-label="Giorno precedente"
                 className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-[var(--app-border)] text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] transition-colors"
               >
@@ -293,14 +317,20 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onSelectDate(todayISO)}
+                onClick={() => {
+                  onSelectDate(todayISO);
+                  scrollToAgendaDayLanding('smooth');
+                }}
                 className="min-h-[36px] rounded-xl border border-[var(--app-border)] px-2.5 py-1 text-xs font-semibold text-[var(--app-text)] hover:bg-[var(--app-card-alt)] transition-colors whitespace-nowrap"
               >
                 Oggi
               </button>
               <button
                 type="button"
-                onClick={() => onSelectDate(addDaysISO(selectedDate, 1))}
+                onClick={() => {
+                  onSelectDate(addDaysISO(selectedDate, 1));
+                  scrollToAgendaDayLanding('smooth');
+                }}
                 aria-label="Giorno successivo"
                 className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-[var(--app-border)] text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] transition-colors"
               >
@@ -330,7 +360,10 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
                 <button
                   key={iso}
                   type="button"
-                  onClick={() => onSelectDate(iso)}
+                  onClick={() => {
+                    onSelectDate(iso);
+                    scrollToAgendaDayLanding('smooth');
+                  }}
                   className={`min-h-[44px] flex flex-col items-center justify-center rounded-xl py-1 px-0.5 transition-colors ${
                     isSelected
                       ? 'bg-[var(--app-btn-bg)] text-[var(--app-btn-text)]'
@@ -375,7 +408,10 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
       id: 'daily_notes',
       render: () =>
         !selectedDayNote || visibleEntries.length === 0 ? (
-          <div className="rounded-3xl border border-dashed border-[var(--app-accent-soft-border)] bg-[var(--app-card)] p-7 text-center">
+          <div
+            data-agenda-day-landing="true"
+            className="rounded-3xl border border-dashed border-[var(--app-accent-soft-border)] bg-[var(--app-card)] p-7 text-center"
+          >
             <CatIllustration
               src={dailyEmptyNeko.src}
               alt={dailyEmptyNeko.alt}
@@ -401,6 +437,7 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
           </div>
         ) : (
           <div
+            data-agenda-day-landing="true"
             onWheel={(e) => {
               if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
@@ -551,6 +588,7 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
         /* 7-Day Horizontally Scrollable Agenda with 3 selectable zoom levels */
         <div
           ref={weeklyStripScrollRef}
+          data-agenda-day-landing="true"
           className={`flex flex-row overflow-x-auto snap-x snap-mandatory pb-3 ${
             zoomLevel === 'overview' ? 'gap-1.5 sm:gap-2' : 'gap-3'
           }`}
@@ -573,7 +611,7 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
             return (
               <div
                 key={iso}
-                ref={isToday ? todayCardRef : undefined}
+                ref={isSelected ? todayCardRef : isToday && !weekDays.includes(selectedDate) ? todayCardRef : undefined}
                 className={`${cardWidthClass} shrink-0 snap-start flex flex-col rounded-2xl border transition-colors ${
                   isSelected
                     ? 'border-[var(--app-accent)] bg-[var(--app-card)] ring-1 ring-[var(--app-accent)]/35'
@@ -585,7 +623,10 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
                 <div className="flex items-center justify-between gap-1 pb-2 border-b border-[var(--app-divider)]">
                   <button
                     type="button"
-                    onClick={() => onSelectDate(iso)}
+                    onClick={() => {
+                      onSelectDate(iso);
+                      scrollToAgendaDayLanding('smooth');
+                    }}
                     className="flex items-baseline gap-1 text-left min-h-[32px] min-w-0"
                   >
                     <span className="text-[11px] font-semibold capitalize text-[var(--app-text-muted)] truncate">
@@ -704,34 +745,62 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
                           </div>
 
                           {zoomLevel === 'full' ? (
-                            <div className={`mt-1.5 rounded-lg px-2 py-1.5 ${colMeta.highlightClass}`}>
-                              <p className="line-clamp-4 text-xs leading-snug">
-                                {entry.transcript || 'Solo audio registrato'}
-                              </p>
-                            </div>
+                            <>
+                              <div className={`mt-1.5 rounded-lg px-2 py-1.5 ${colMeta.highlightClass}`}>
+                                <p className="line-clamp-4 text-xs leading-snug">
+                                  {entry.transcript || 'Solo audio registrato'}
+                                </p>
+                              </div>
+                              {entry.bullets && entry.bullets.length > 0 && (
+                                <ul className="mt-2 space-y-1 text-[11px] text-[var(--app-text-muted)]">
+                                  {entry.bullets.map((bullet, bIdx) => (
+                                    <li key={bIdx} className="flex items-start gap-1.5 leading-snug">
+                                      <span
+                                        className="mt-1.5 h-1 w-1 rounded-full bg-[var(--app-accent)] shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>{bullet}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </>
                           ) : (
-                            <div className={`mt-1.5 rounded-lg px-2 py-1 ${colMeta.highlightClass}`}>
-                              <p className="text-[10px] font-medium opacity-85">
-                                {entry.bullets && entry.bullets.length > 0
-                                  ? `${entry.bullets.length} ${entry.bullets.length === 1 ? 'sensazione' : 'sensazioni'}`
-                                  : 'Tocca per dettagli'}
-                              </p>
-                            </div>
-                          )}
-
-                          {/* Show ALL sensation synthesis bullets */}
-                          {entry.bullets && entry.bullets.length > 0 && (
-                            <ul className="mt-2 space-y-1 text-[11px] text-[var(--app-text-muted)]">
-                              {entry.bullets.map((bullet, bIdx) => (
-                                <li key={bIdx} className="flex items-start gap-1.5 leading-snug">
-                                  <span
-                                    className="mt-1.5 h-1 w-1 rounded-full bg-[var(--app-accent)] shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span>{bullet}</span>
-                                </li>
-                              ))}
-                            </ul>
+                            /* 'sensations' zoom: ONLY the 6 sensation scores */
+                            (() => {
+                              const sixScores = getFullSixSensationScores(entry);
+                              return (
+                                <div className="mt-2 grid grid-cols-2 gap-1">
+                                  {SENSATION_DIMENSIONS.map((dim) => {
+                                    const val = sixScores[dim.key];
+                                    const vis = getSensationScoreVisual(val);
+                                    return (
+                                      <div
+                                        key={dim.key}
+                                        className={`flex items-center justify-between gap-1 rounded-md border px-1.5 py-1 ${vis.badgeBgClass} ${vis.badgeBorderClass}`}
+                                      >
+                                        <span className="inline-flex items-center gap-1 min-w-0">
+                                          <span
+                                            className="h-2 w-2 rounded-full shrink-0 border border-black/15"
+                                            style={{ background: vis.background }}
+                                            aria-hidden="true"
+                                          />
+                                          <span className="text-[10px] font-medium text-[var(--app-text)] truncate">
+                                            {dim.shortLabel}
+                                          </span>
+                                        </span>
+                                        <span
+                                          className="font-mono text-[10px] font-bold tabular-nums shrink-0"
+                                          style={{ color: vis.textColor }}
+                                        >
+                                          {formatSensationScore(val)}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()
                           )}
                         </button>
                       );
@@ -834,7 +903,10 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onSelectDate(todayISO)}
+                onClick={() => {
+                  onSelectDate(todayISO);
+                  scrollToAgendaDayLanding('smooth');
+                }}
                 className="min-h-[34px] sm:min-h-[40px] rounded-xl border border-[var(--app-border)] px-2.5 sm:px-3 py-1 sm:py-1.5 text-xs font-semibold text-[var(--app-text)] hover:bg-[var(--app-card-alt)] whitespace-nowrap"
               >
                 Oggi
@@ -859,8 +931,8 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
             ))}
           </div>
 
-          {/* Calendar Grid */}
-          <div className="mt-1 grid grid-cols-7 gap-1.5">
+          {/* Calendar Grid — fixed cell size, non-deforming */}
+          <div className="mt-1 grid grid-cols-7 auto-rows-[58px] sm:auto-rows-[74px] gap-1.5">
             {cells.map((cell) => {
               const cellDayNote = dailyNotes.find((d) => d.date === cell.isoDate);
               const cellEntries = getFilteredEntries(cellDayNote, colorFilter, searchQuery);
@@ -881,10 +953,13 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
                 <button
                   key={cell.isoDate}
                   type="button"
-                  onClick={() => onSelectDate(cell.isoDate)}
+                  onClick={() => {
+                    onSelectDate(cell.isoDate);
+                    scrollToAgendaDayLanding('smooth');
+                  }}
                   title={tooltipSummary}
                   style={hasFill ? { background: breakdown!.backgroundCss } : undefined}
-                  className={`min-h-[56px] sm:min-h-[72px] flex flex-col items-start justify-between rounded-xl border p-1 sm:p-2 text-left transition-all ${
+                  className={`h-[58px] sm:h-[74px] w-full min-w-0 overflow-hidden flex flex-col items-start justify-between rounded-xl border p-1 sm:p-1.5 text-left transition-all ${
                     hasFill
                       ? isSelected
                         ? 'border-[var(--app-btn-bg)] ring-2 ring-[var(--app-btn-bg)] ring-offset-1 ring-offset-[var(--app-card)] text-white shadow-md'
@@ -901,7 +976,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
                   }`}
                 >
                   <span
-                    className={`font-mono text-xs font-bold tabular-nums leading-none ${
+                    className={`shrink-0 font-mono text-xs font-bold tabular-nums leading-none ${
                       hasFill ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.72)]' : ''
                     }`}
                   >
@@ -910,7 +985,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
 
                   {cellCustomTitle && (
                     <span
-                      className={`mt-0.5 block w-full text-[7.5px] sm:text-[9px] font-semibold leading-[1.1] line-clamp-2 break-words ${
+                      className={`mt-0.5 block flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain text-[6.5px] sm:text-[8px] font-semibold leading-[1.15] break-words ${
                         hasFill
                           ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.88)]'
                           : isSelected
@@ -923,7 +998,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
                   )}
 
                   {cellEntries.length > 0 && (
-                    <div className="flex w-full items-center justify-end mt-0.5">
+                    <div className="shrink-0 flex w-full items-center justify-end mt-0.5">
                       <span
                         className={`font-mono text-[10px] font-semibold tabular-nums leading-none ${
                           hasFill
@@ -947,7 +1022,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
     {
       id: 'monthly_day_notes',
       render: () => (
-        <div className="space-y-3">
+        <div data-agenda-day-landing="true" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="min-w-0">
               <h3 className="text-sm font-semibold capitalize text-[var(--app-text)]">

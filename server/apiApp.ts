@@ -42,9 +42,9 @@ function appendServerTranscribeLog(
     serverTranscribeLogs.splice(0, serverTranscribeLogs.length - MAX_SERVER_TRANSCRIBE_LOGS);
   }
   const tag = `[TranscribeDebug][${full.source}][${full.traceId}][${full.stage}]`;
-  if (full.level === 'error') {
+  if (full.level === 'error' && full.source === 'server') {
     console.error(tag, JSON.stringify(full.details));
-  } else if (full.level === 'warn') {
+  } else if (full.level === 'error' || full.level === 'warn') {
     console.warn(tag, JSON.stringify(full.details));
   } else {
     console.info(tag, JSON.stringify(full.details));
@@ -856,11 +856,21 @@ function isFailoverEligibleError(err: unknown): boolean {
   );
 }
 
+interface ServerDimensionScores {
+  umore?: number;
+  energia_mentale?: number;
+  energia_fisica?: number;
+  stress?: number;
+  ansia?: number;
+  focus?: number;
+}
+
 interface TranscribeSynthesisResult {
   transcript: string;
   bullets: string[];
   reminders: string[];
   suggestedColor: SuggestedColor;
+  dimensionScores?: ServerDimensionScores;
 }
 
 const COLOR_GUIDE_PROMPT = `3. "suggestedColor": scegli ESATTAMENTE uno di questi 6 codici colore in base alla valenza emotiva complessiva dell'appunto (parole e tono):
@@ -870,6 +880,39 @@ const COLOR_GUIDE_PROMPT = `3. "suggestedColor": scegli ESATTAMENTE uno di quest
    - "light_red": (-1 male — Rosso chiaro) umore negativo moderato ("male"), stanchezza, piccolo stress, tensione, disagio o calo di energie.
    - "red": (-2 malissimo ad alta carica — Rosso) umore pessimo con emotività negativa intensa, rabbia, irritazione, agitazione, troppo stress, forte ansia o frustrazione marcata.
    - "anthracite": (-2 malissimo a bassa energia — Antracita) apatia profonda, assenza di sentimenti, distacco emotivo, visione negativa e grigia, energia mentale estremamente scarica o senso di vuoto.`;
+
+const DIMENSION_SCORES_GUIDE_PROMPT = `5. "dimensionScores": assegna un punteggio numerico decimale da -2.0 a +2.0 (es. 1.5, 0.5, 0, -0.5, -1.5, -2) a ciascuna delle 6 dimensioni in base a parole, tono e colore complessivo:
+   - "umore": +2 molto felice/contento, 0 normale, -2 molto triste/arrabbiato/apatico
+   - "energia_mentale": +2 mente lucidissima/motivata, 0 normale, -2 mente scarica/burnout
+   - "energia_fisica": +2 carico/riposato/in forma, 0 normale, -2 sfinito/esausto
+   - "stress": +2 zero stress/profonda calma, 0 moderato, -2 stress estremo/sovraccarico (ricorda: zero stress = punteggio positivo +2!)
+   - "ansia": +2 zero ansia/mente quieta, 0 lieve inquietudine, -2 ansia forte/panico/controlli compulsivi/troppi pensieri (ricorda: zero ansia = punteggio positivo +2, stress e ansia tendono ad essere correlati in assenza di stress!)
+   - "focus": +2 massima concentrazione/iper-focus, 0 normale, -2 completamente distratto/zero attenzione.`;
+
+const SERVER_DIM_KEYS = [
+  'umore',
+  'energia_mentale',
+  'energia_fisica',
+  'stress',
+  'ansia',
+  'focus',
+] as const;
+
+function sanitizeServerDimensionScores(raw: unknown): ServerDimensionScores | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: ServerDimensionScores = {};
+  let hasAny = false;
+  for (const key of SERVER_DIM_KEYS) {
+    const val = obj[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const clamped = Math.max(-2, Math.min(2, val));
+      out[key] = Math.round(clamped * 10) / 10;
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
 
 const REMINDERS_GUIDE_PROMPT = `4. "reminders": cerca nel testo:
    - eventuali cose importanti da ricordare, intenzioni pratiche, cose che l'utente dice di dover fare, idee d'azione o ipotesi (es. "potrei fare...", "forse dovrei...", "mi sa che se...", "devo ricordarmi...", "devo fare...", "sarebbe meglio se...", "bisogna che...", "magari...", "domani provo...", "non devo dimenticare...").
@@ -946,11 +989,12 @@ async function transcribeAndSynthesizeWithFailover(
                   parts: [
                     audioPart,
                     {
-                      text: `Ascolta con attenzione questa nota vocale personale in italiano (anche se dura diversi minuti o l'audio è colloquiale) e restituisci un JSON valido con quattro campi:
+                      text: `Ascolta con attenzione questa nota vocale personale in italiano (anche se dura diversi minuti o l'audio è colloquiale) e restituisci un JSON valido con cinque campi:
 1. "transcript": trascrivi fedelmente in italiano chiaro e scorrevole TUTTO ciò che la persona ha detto dall'inizio alla fine della registrazione, senza omettere o troncare la parte finale. IMPORTANTE: se nell'audio c'è solo silenzio, fruscio o rumore di fondo senza parole umane chiare, restituisci esattamente "[SILENZIO]" senza MAI inventare frasi.
 2. "bullets": individua SUBITO da questo stesso audio da 2 a 4 punti brevi sulle sensazioni, stato d'animo, stress, energia, focus o bisogni della persona (esempi: "Umore: sereno", "Stress: medio-alto", "Energia: stanca", "Focus: esaurito", "Sensazione: sollievo", "Bisogno: fare una pausa"). Deduci le sensazioni sia dalle parole sia dal tono. Niente trattini o pallini iniziali. Se transcript è "[SILENZIO]", restituisci [].
 ${COLOR_GUIDE_PROMPT}
-${REMINDERS_GUIDE_PROMPT}`,
+${REMINDERS_GUIDE_PROMPT}
+${DIMENSION_SCORES_GUIDE_PROMPT}`,
                     },
                   ],
                 },
@@ -980,6 +1024,26 @@ ${REMINDERS_GUIDE_PROMPT}`,
                       enum: VALID_COLORS,
                       description: 'Colore consigliato tra celeste (+2), sky (+1), amber (0), light_red (-1), red (-2 rabbia/stress), anthracite (-2 apatia/energia scarica).',
                     },
+                    dimensionScores: {
+                      type: Type.OBJECT,
+                      description: 'Punteggi numerici da -2 a +2 per le 6 sensazioni.',
+                      properties: {
+                        umore: { type: Type.NUMBER },
+                        energia_mentale: { type: Type.NUMBER },
+                        energia_fisica: { type: Type.NUMBER },
+                        stress: { type: Type.NUMBER },
+                        ansia: { type: Type.NUMBER },
+                        focus: { type: Type.NUMBER },
+                      },
+                      required: [
+                        'umore',
+                        'energia_mentale',
+                        'energia_fisica',
+                        'stress',
+                        'ansia',
+                        'focus',
+                      ],
+                    },
                   },
                   required: ['transcript', 'bullets', 'reminders', 'suggestedColor'],
                 },
@@ -993,12 +1057,14 @@ ${REMINDERS_GUIDE_PROMPT}`,
         let bullets: string[] = [];
         let rawReminders: unknown;
         let rawSuggestedColor: unknown;
+        let dimensionScores: ServerDimensionScores | undefined;
 
         const parsed = parseGeminiJson<{
           transcript?: unknown;
           bullets?: unknown;
           reminders?: unknown;
           suggestedColor?: unknown;
+          dimensionScores?: unknown;
         }>(rawText);
 
         if (parsed) {
@@ -1010,6 +1076,10 @@ ${REMINDERS_GUIDE_PROMPT}`,
             : [];
           rawReminders = parsed.reminders;
           rawSuggestedColor = parsed.suggestedColor;
+          dimensionScores =
+            transcript && transcript !== '[SILENZIO]'
+              ? sanitizeServerDimensionScores(parsed.dimensionScores)
+              : undefined;
         } else {
           transcript = rawText.replace(/^["']|["']$/g, '').trim();
         }
@@ -1020,10 +1090,13 @@ ${REMINDERS_GUIDE_PROMPT}`,
             ? mergeServerReminders(rawReminders, transcript)
             : [];
 
-        if (transcript && transcript !== '[SILENZIO]' && bullets.length === 0) {
+        if (transcript && transcript !== '[SILENZIO]' && (bullets.length === 0 || !dimensionScores)) {
           try {
             const fallback = await synthesizeMoodBullets(ai, transcript, false);
-            bullets = fallback.bullets;
+            if (bullets.length === 0) bullets = fallback.bullets;
+            if (!dimensionScores && fallback.dimensionScores) {
+              dimensionScores = fallback.dimensionScores;
+            }
             if (fallback.reminders.length > 0) {
               reminders = mergeServerReminders([...reminders, ...fallback.reminders], transcript);
             }
@@ -1039,7 +1112,7 @@ ${REMINDERS_GUIDE_PROMPT}`,
           `[Transcribe+Mood ${cfg.model}] ok in ${Date.now() - t0}ms (${bullets.length} sensazioni, ${reminders.length} promemoria, colore=${suggestedColor})`
         );
         recordSuccessfulGeminiUsage();
-        return { transcript, bullets, reminders, suggestedColor };
+        return { transcript, bullets, reminders, suggestedColor, dimensionScores };
       } catch (err) {
         lastError = err;
         const msg = (err as Error)?.message || String(err);
@@ -1103,19 +1176,21 @@ ${REMINDERS_GUIDE_PROMPT}`,
         let bullets: string[] = [];
         let reminders: string[] = [];
         let suggestedColor: SuggestedColor = inferSuggestedColor(transcript);
+        let dimensionScores: ServerDimensionScores | undefined;
         if (transcript && transcript !== '[SILENZIO]') {
           try {
             const synth = await synthesizeMoodBullets(ai, transcript, false, traceId);
             bullets = synth.bullets;
             reminders = synth.reminders;
             suggestedColor = synth.suggestedColor;
+            dimensionScores = synth.dimensionScores;
           } catch {
             reminders = extractRemindersFallback(transcript);
           }
         }
         console.log(`[Transcribe gemini-3.5-transcribe v1beta] ok in ${Date.now() - t0}ms`);
         recordSuccessfulGeminiUsage();
-        return { transcript, bullets, reminders, suggestedColor };
+        return { transcript, bullets, reminders, suggestedColor, dimensionScores };
       } catch (transcribeErr) {
         if (isModelNotFoundError(transcribeErr)) {
           unsupportedModels.add('gemini-3.5-transcribe');
@@ -1151,7 +1226,12 @@ async function synthesizeMoodBullets(
   text: string,
   isDailyOverview = false,
   traceId?: string
-): Promise<{ bullets: string[]; reminders: string[]; suggestedColor: SuggestedColor }> {
+): Promise<{
+  bullets: string[];
+  reminders: string[];
+  suggestedColor: SuggestedColor;
+  dimensionScores?: ServerDimensionScores;
+}> {
   const activeAttempts = getHealthyModelAttempts(15000);
   if (activeAttempts.length === 0) {
     const err = new Error('RESOURCE_EXHAUSTED: FreeTier daily quota exhausted until reset') as Error & {
@@ -1174,6 +1254,7 @@ ${text}
 1. "bullets": una sintesi in 2-4 punti molto brevi e diretti in italiano. Usa etichette sintetiche chiare quando pertinenti (esempi: "Stress: alto", "Focus: esaurito", "Energia: bassa", "Umore: teso", "Bisogno: staccare e riposare"). Non aggiungere trattini o pallini iniziali.
 ${COLOR_GUIDE_PROMPT}
 ${REMINDERS_GUIDE_PROMPT}
+${DIMENSION_SCORES_GUIDE_PROMPT}
 
 Testo dell'appunto:
 """
@@ -1211,6 +1292,26 @@ ${text}
                           description:
                             'Eventuali frasi intere complete con cose da ricordare, intenzioni o azioni da fare.',
                         },
+                        dimensionScores: {
+                          type: Type.OBJECT,
+                          description: 'Punteggi numerici da -2 a +2 per le 6 sensazioni.',
+                          properties: {
+                            umore: { type: Type.NUMBER },
+                            energia_mentale: { type: Type.NUMBER },
+                            energia_fisica: { type: Type.NUMBER },
+                            stress: { type: Type.NUMBER },
+                            ansia: { type: Type.NUMBER },
+                            focus: { type: Type.NUMBER },
+                          },
+                          required: [
+                            'umore',
+                            'energia_mentale',
+                            'energia_fisica',
+                            'stress',
+                            'ansia',
+                            'focus',
+                          ],
+                        },
                       }),
                   suggestedColor: {
                     type: Type.STRING,
@@ -1221,7 +1322,7 @@ ${text}
                 },
                 required: isDailyOverview
                   ? ['bullets', 'suggestedColor']
-                  : ['bullets', 'reminders', 'suggestedColor'],
+                  : ['bullets', 'reminders', 'suggestedColor', 'dimensionScores'],
               },
             },
           }),
@@ -1234,6 +1335,7 @@ ${text}
           bullets?: unknown;
           reminders?: unknown;
           suggestedColor?: unknown;
+          dimensionScores?: unknown;
         }>(rawJson) || {};
       const bullets = Array.isArray(parsed.bullets)
         ? parsed.bullets
@@ -1242,11 +1344,14 @@ ${text}
         : [];
       const reminders = isDailyOverview ? [] : mergeServerReminders(parsed.reminders, text);
       const suggestedColor = sanitizeSuggestedColor(parsed.suggestedColor, text, bullets);
+      const dimensionScores = isDailyOverview
+        ? undefined
+        : sanitizeServerDimensionScores(parsed.dimensionScores);
       console.log(
         `[MoodBullets ${cfg.model}] ok in ${Date.now() - t0}ms (${bullets.length} punti, ${reminders.length} promemoria, colore=${suggestedColor})`
       );
       recordSuccessfulGeminiUsage();
-      return { bullets, reminders, suggestedColor };
+      return { bullets, reminders, suggestedColor, dimensionScores };
     } catch (err) {
       const msg = (err as Error)?.message || String(err);
       const notFound = isModelNotFoundError(err);
@@ -1508,7 +1613,7 @@ export function createApiApp(): express.Express {
       const cleanMime = normalizeAudioMimeType(mimeType);
       const ai = getGeminiClient();
 
-      const { transcript, bullets, reminders, suggestedColor } =
+      const { transcript, bullets, reminders, suggestedColor, dimensionScores } =
         await transcribeAndSynthesizeWithFailover(ai, audioBase64, cleanMime, traceId);
 
       if (!transcript || transcript === '[SILENZIO]' || transcript.toLowerCase() === 'silenzio') {
@@ -1525,6 +1630,7 @@ export function createApiApp(): express.Express {
         bullets,
         reminders,
         suggestedColor,
+        ...(dimensionScores ? { dimensionScores } : {}),
         traceId,
         quota: getPublicQuotaSnapshot(),
         audioMetadata: {
@@ -1557,14 +1663,21 @@ export function createApiApp(): express.Express {
       }
 
       const ai = getGeminiClient();
-      const { bullets, reminders, suggestedColor } = await synthesizeMoodBullets(
+      const { bullets, reminders, suggestedColor, dimensionScores } = await synthesizeMoodBullets(
         ai,
         text.trim(),
         Boolean(isDailyOverview),
         traceId
       );
 
-      return res.json({ bullets, reminders, suggestedColor, traceId, quota: getPublicQuotaSnapshot() });
+      return res.json({
+        bullets,
+        reminders,
+        suggestedColor,
+        ...(dimensionScores ? { dimensionScores } : {}),
+        traceId,
+        quota: getPublicQuotaSnapshot(),
+      });
     } catch (error) {
       return handleGeminiError(error, res, 'text', traceId);
     }

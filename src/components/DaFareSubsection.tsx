@@ -9,7 +9,6 @@ import {
   Circle,
   ClipboardPaste,
   Copy,
-  CopyPlus,
   FileText,
   GripVertical,
   Loader2,
@@ -50,11 +49,8 @@ import {
   type CatEmoticonId,
 } from '../utils/catEmoticonLibrary';
 import {
-  buildRepeatedISODates,
   formatDuration,
-  formatItalianDateShort,
   toISODate,
-  type DuplicateRepeatMode,
 } from '../utils/dateUtils';
 import type { LayoutSectionKey, SectionLayoutState } from '../utils/layoutPreferences';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
@@ -64,8 +60,6 @@ import {
   CustomizableSectionStack,
   type CustomizableBlockItem,
 } from './CustomizableSectionStack';
-
-import type { DuplicateSourcePayload } from './DailyTodoSection';
 
 interface DaFareSubsectionProps {
   todoItems: TodoNoteItem[];
@@ -92,11 +86,6 @@ interface DaFareSubsectionProps {
     phase: DayPhaseKey,
     removeFromTodo: boolean
   ) => void;
-  onDuplicateTodoToOrganize: (
-    sourceNote: DuplicateSourcePayload,
-    dates: string | string[],
-    phase: DayPhaseKey
-  ) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -112,7 +101,6 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
   onMoveOrReorderTodo,
   onMoveTodoStep,
   onSendTodoToOrganize,
-  onDuplicateTodoToOrganize,
   onNotify,
 }) => {
   const [composerBlock, setComposerBlock] = useState<TodoBlockKey>('poi');
@@ -139,12 +127,10 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
   const [modalOrgDate, setModalOrgDate] = useState(() => toISODate(new Date()));
   const [modalOrgPhase, setModalOrgPhase] = useState<DayPhaseKey>('mattina');
 
-  // Duplicate Note Modal (to chosen Date, Phase & optional Repetitions)
-  const [duplicateTodo, setDuplicateTodo] = useState<TodoNoteItem | null>(null);
-  const [dupDate, setDupDate] = useState(() => toISODate(new Date()));
-  const [dupPhase, setDupPhase] = useState<DayPhaseKey>('mattina');
-  const [dupRepeatMode, setDupRepeatMode] = useState<DuplicateRepeatMode>('none');
-  const [dupRepeatCount, setDupRepeatCount] = useState<number>(3);
+  // Move-to-Organizza Quick Modal (external row action replacing Duplicate)
+  const [moveToOrgTodo, setMoveToOrgTodo] = useState<TodoNoteItem | null>(null);
+  const [moveOrgDate, setMoveOrgDate] = useState(() => toISODate(new Date()));
+  const [moveOrgPhase, setMoveOrgPhase] = useState<DayPhaseKey>('mattina');
 
   // Drag & Drop state (Desktop HTML5 + Touch Pointer): supports Move & Reorder (no merge)
   const [draggedTodoId, setDraggedTodoId] = useState<string | null>(null);
@@ -746,7 +732,7 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
             </div>
           ) : (
             <>
-              {items.map((item) => {
+              {items.map((item, itemIdx) => {
                 const isDragged = draggedTodoId === item.id;
                 const isInsertBefore =
                   draggedTodoId !== null &&
@@ -917,22 +903,48 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                         </a>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDuplicateTodo(item);
-                          setDupDate(item.reminderDate || toISODate(new Date()));
-                          setDupPhase('mattina');
-                          setDupRepeatMode('none');
-                          setDupRepeatCount(3);
-                        }}
-                        aria-label={`Duplica "${item.text}"`}
-                        title="Duplica in data e fase"
-                        className="h-6 w-6 inline-flex items-center justify-center rounded-md border border-[var(--todo-card-border)] bg-[var(--todo-surface)] text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] shrink-0 transition-colors"
-                      >
-                        <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={itemIdx === 0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveTodoStep(item.id, -1);
+                          }}
+                          aria-label={`Sposta su "${item.text}"`}
+                          title="Sposta su"
+                          className="h-6 w-5 inline-flex items-center justify-center rounded-md border border-[var(--todo-card-border)] bg-[var(--todo-surface)] text-[var(--todo-text-muted)] hover:text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] disabled:opacity-30 transition-colors"
+                        >
+                          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={itemIdx === items.length - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveTodoStep(item.id, 1);
+                          }}
+                          aria-label={`Sposta giù "${item.text}"`}
+                          title="Sposta giù"
+                          className="h-6 w-5 inline-flex items-center justify-center rounded-md border border-[var(--todo-card-border)] bg-[var(--todo-surface)] text-[var(--todo-text-muted)] hover:text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] disabled:opacity-30 transition-colors"
+                        >
+                          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMoveToOrgTodo(item);
+                            setMoveOrgDate(item.reminderDate || toISODate(new Date()));
+                            setMoveOrgPhase('mattina');
+                          }}
+                          aria-label={`Organizza e sposta "${item.text}" in Organizza`}
+                          title="Organizza e sposta in «Organizza»"
+                          className="h-6 w-6 inline-flex items-center justify-center rounded-md border border-[var(--todo-card-border)] bg-[var(--todo-surface)] text-[var(--todo-accent)] hover:bg-[var(--todo-accent-soft)] shrink-0 transition-colors"
+                        >
+                          <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   </React.Fragment>
                 );
@@ -1608,14 +1620,14 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
         </div>
       )}
 
-      {/* Compact Modal: Duplicate Note into Specific Date & Phase */}
-      {duplicateTodo && (
+      {/* Compact Modal: Organize & Move Note directly into Organizza */}
+      {moveToOrgTodo && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="todo-duplicate-title"
-          onClick={() => setDuplicateTodo(null)}
+          aria-labelledby="todo-move-org-title"
+          onClick={() => setMoveToOrgTodo(null)}
         >
           <div
             className="w-full max-w-[320px] rounded-2xl bg-[var(--todo-card)] border border-[var(--todo-card-border)] p-3.5 shadow-2xl space-y-2.5"
@@ -1623,14 +1635,14 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <CopyPlus className="h-4 w-4 text-[var(--todo-accent)] shrink-0" aria-hidden="true" />
-                <h3 id="todo-duplicate-title" className="text-xs font-bold text-[var(--todo-text)]">
-                  Duplica nota
+                <CalendarPlus className="h-4 w-4 text-[var(--todo-accent)] shrink-0" aria-hidden="true" />
+                <h3 id="todo-move-org-title" className="text-xs font-bold text-[var(--todo-text)]">
+                  Organizza e sposta in «Organizza»
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setDuplicateTodo(null)}
+                onClick={() => setMoveToOrgTodo(null)}
                 aria-label="Chiudi"
                 className="h-7 w-7 flex items-center justify-center rounded-lg border border-[var(--todo-card-border)] text-[var(--todo-text-muted)] hover:bg-[var(--todo-accent-soft)] shrink-0"
               >
@@ -1640,19 +1652,19 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
 
             <div className="flex items-start gap-2 rounded-xl border border-[var(--todo-card-border)] bg-[var(--todo-surface)] p-2">
               <CatEmoticonIcon
-                emoticonId={duplicateTodo.emoji}
-                text={duplicateTodo.text}
-                blockHint={duplicateTodo.block}
+                emoticonId={moveToOrgTodo.emoji}
+                text={moveToOrgTodo.text}
+                blockHint={moveToOrgTodo.block}
                 variant="fullFace"
                 sizeClass="h-6 w-6"
               />
               <div className="min-w-0 flex-1">
                 <span className="block text-xs font-medium text-[var(--todo-text)] break-words leading-snug">
-                  {duplicateTodo.text}
+                  {moveToOrgTodo.text}
                 </span>
-                {duplicateTodo.details?.trim() && (
+                {moveToOrgTodo.details?.trim() && (
                   <p className="mt-1 text-[11px] text-[var(--todo-text-muted)] whitespace-pre-wrap break-words">
-                    {duplicateTodo.details.trim()}
+                    {moveToOrgTodo.details.trim()}
                   </p>
                 )}
               </div>
@@ -1661,27 +1673,9 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!dupDate) return;
-                const targetDates = buildRepeatedISODates(
-                  dupDate,
-                  dupRepeatMode,
-                  dupRepeatCount
-                );
-                onDuplicateTodoToOrganize(
-                  {
-                    text: duplicateTodo.text,
-                    details: duplicateTodo.details,
-                    emoji: duplicateTodo.emoji,
-                    done: duplicateTodo.done,
-                    source: duplicateTodo.source,
-                    reminderDate: duplicateTodo.reminderDate,
-                    reminderTime: duplicateTodo.reminderTime,
-                    blockHint: duplicateTodo.block,
-                  },
-                  targetDates,
-                  dupPhase
-                );
-                setDuplicateTodo(null);
+                if (!moveOrgDate) return;
+                onSendTodoToOrganize(moveToOrgTodo, moveOrgDate, moveOrgPhase, true);
+                setMoveToOrgTodo(null);
               }}
               className="space-y-2"
             >
@@ -1692,8 +1686,8 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                 <input
                   type="date"
                   required
-                  value={dupDate}
-                  onChange={(e) => setDupDate(e.target.value)}
+                  value={moveOrgDate}
+                  onChange={(e) => setMoveOrgDate(e.target.value)}
                   className="block w-full max-w-full min-w-0 min-h-[34px] rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-surface)] px-2.5 py-1 text-xs text-[var(--todo-text)]"
                 />
               </label>
@@ -1707,9 +1701,9 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                     <button
                       key={p.key}
                       type="button"
-                      onClick={() => setDupPhase(p.key)}
+                      onClick={() => setMoveOrgPhase(p.key)}
                       className={`min-h-[30px] rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                        dupPhase === p.key
+                        moveOrgPhase === p.key
                           ? 'border-[var(--todo-accent-dark)] bg-[var(--todo-accent-dark)] text-white'
                           : 'border-[var(--todo-card-border)] bg-[var(--todo-surface)] text-[var(--todo-text)] hover:bg-[var(--todo-accent-soft)]'
                       }`}
@@ -1720,53 +1714,6 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[var(--todo-card-border)] bg-[var(--todo-surface)] p-2 space-y-1.5">
-                <span className="block text-[10.5px] font-semibold text-[var(--todo-text-muted)]">
-                  Ripetizioni
-                </span>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <select
-                    aria-label="Frequenza ripetizione"
-                    value={dupRepeatMode}
-                    onChange={(e) => setDupRepeatMode(e.target.value as DuplicateRepeatMode)}
-                    className="min-h-[30px] rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-card)] px-2 py-1 text-[11px] font-medium text-[var(--todo-text)]"
-                  >
-                    <option value="none">Nessuna (1 sola)</option>
-                    <option value="daily">Ogni giorno</option>
-                    <option value="every_2_days">Ogni 2 giorni</option>
-                    <option value="weekly">Ogni settimana</option>
-                    <option value="monthly">Ogni mese</option>
-                  </select>
-                  {dupRepeatMode !== 'none' && (
-                    <label className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[10.5px] text-[var(--todo-text-muted)] shrink-0">
-                        Volte:
-                      </span>
-                      <input
-                        type="number"
-                        min={2}
-                        max={30}
-                        value={dupRepeatCount}
-                        onChange={(e) =>
-                          setDupRepeatCount(Math.max(2, Math.min(30, Number(e.target.value) || 2)))
-                        }
-                        className="w-full min-h-[30px] rounded-lg border border-[var(--todo-card-border)] bg-[var(--todo-card)] px-2 py-1 text-xs font-mono text-[var(--todo-text)] tabular-nums"
-                      />
-                    </label>
-                  )}
-                </div>
-                {dupRepeatMode !== 'none' && dupDate && (
-                  <p className="text-[10px] text-[var(--todo-text-muted)] leading-snug">
-                    Date:{' '}
-                    {buildRepeatedISODates(dupDate, dupRepeatMode, dupRepeatCount)
-                      .slice(0, 5)
-                      .map((d) => formatItalianDateShort(d))
-                      .join(', ')}
-                    {dupRepeatCount > 5 ? ` … (+${dupRepeatCount - 5})` : ''}
-                  </p>
-                )}
-              </div>
-
               <button
                 type="submit"
                 style={{
@@ -1775,12 +1722,8 @@ export const DaFareSubsection: React.FC<DaFareSubsectionProps> = ({
                 }}
                 className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
               >
-                <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>
-                  {dupRepeatMode === 'none'
-                    ? 'Conferma e duplica'
-                    : `Duplica ${Math.max(2, Math.min(30, dupRepeatCount))} volte`}
-                </span>
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sposta in Organizza</span>
               </button>
             </form>
           </div>
