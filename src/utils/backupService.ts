@@ -16,7 +16,12 @@ import {
 } from './dateUtils';
 import type { AllLayoutPreferences } from './layoutPreferences';
 import { VALID_NOTE_COLORS } from './noteColors';
-import { sanitizeDimensionScores } from './sensationDimensions';
+import { backfillDailyNotesSensationScores, sanitizeDimensionScores } from './sensationDimensions';
+import {
+  loadLearnedSensationExamples,
+  sanitizeLearnedExamples,
+  type LearnedSensationExample,
+} from './sensationLearning';
 
 export const BACKUP_FILENAME = 'dati-miciomiao.json';
 
@@ -61,6 +66,7 @@ export interface AgendaVoceBackupPayload {
   settings?: AppSettings;
   statsPrefs?: Record<string, unknown>;
   agendaZooms?: Record<string, string>;
+  learnedSensationExamples?: LearnedSensationExample[];
   audioClips?: Record<string, SerializedAudioClip>;
 }
 
@@ -273,6 +279,7 @@ export async function buildBackupPayload(
 
   const statsPrefs = readLocalJsonRecord('agendavoce_stats_prefs_v1');
   const agendaZooms = readAgendaZooms();
+  const learnedSensationExamples = loadLearnedSensationExamples();
 
   return {
     version: 1,
@@ -289,6 +296,7 @@ export async function buildBackupPayload(
     ...(settings ? { settings } : {}),
     ...(statsPrefs ? { statsPrefs } : {}),
     ...(agendaZooms ? { agendaZooms } : {}),
+    ...(learnedSensationExamples.length > 0 ? { learnedSensationExamples } : {}),
     ...(Object.keys(audioClips).length > 0 ? { audioClips } : {}),
   };
 }
@@ -417,12 +425,16 @@ export function validateAndParseBackupJson(rawText: string): AgendaVoceBackupPay
   const migratedBackupDays = migrateNightOwlDailyNotes(sanitizedDays, {
     onlyStrictCreatedAtMatch: true,
   }).notes;
+  const backfilledBackupDays = backfillDailyNotesSensationScores(migratedBackupDays).notes;
+  const learnedSensationExamples = Array.isArray(record.learnedSensationExamples)
+    ? sanitizeLearnedExamples(record.learnedSensationExamples)
+    : undefined;
 
   return {
     version: 1,
     app: 'MicioMiao',
     exportedAt: typeof record.exportedAt === 'string' ? record.exportedAt : nowIso,
-    dailyNotes: migratedBackupDays,
+    dailyNotes: backfilledBackupDays,
     ...(todoItems ? { todoItems } : {}),
     ...(organizeItems ? { organizeItems } : {}),
     layouts:
@@ -432,6 +444,9 @@ export function validateAndParseBackupJson(rawText: string): AgendaVoceBackupPay
     ...(settings ? { settings } : {}),
     ...(statsPrefs ? { statsPrefs } : {}),
     ...(agendaZooms && Object.keys(agendaZooms).length > 0 ? { agendaZooms } : {}),
+    ...(learnedSensationExamples && learnedSensationExamples.length > 0
+      ? { learnedSensationExamples }
+      : {}),
     ...(Object.keys(audioClips).length > 0 ? { audioClips } : {}),
   };
 }

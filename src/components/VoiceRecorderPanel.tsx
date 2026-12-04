@@ -33,10 +33,15 @@ import { CHIBI_CAT_MASCOTS, getNekoForDate } from '../utils/nekoCatalog';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
 import { extractRemindersLocally, mergeReminders } from '../utils/reminderExtractor';
 import {
-  analyzeEntrySensationDimensions,
+  SENSATION_DIMENSION_KEYS,
+  getFullSixSensationScores,
   inferNoteColorFromDimensionScores,
   sanitizeDimensionScores,
 } from '../utils/sensationDimensions';
+import {
+  buildAiLearningContext,
+  recordUserSensationLearning,
+} from '../utils/sensationLearning';
 import { fetchTranscribeWithDebug } from '../utils/transcribeDebugLog';
 import { CatIllustration } from './CatIllustration';
 import { QuotaStatusBar } from './QuotaStatusBar';
@@ -101,6 +106,8 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
   const [apiError, setApiError] = useState<string | null>(null);
   const [pendingAudio, setPendingAudio] = useState<RecordedAudioResult | null>(null);
   const abortControllerRef = React.useRef<AbortController | null>(null);
+  const aiPredictedScoresRef = React.useRef<EntryDimensionScores>({});
+  const userEditedScoresRef = React.useRef(false);
 
   const pendingAudioUrl = useMemo(() => {
     if (!pendingAudio?.blob) return null;
@@ -194,6 +201,8 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     setLastAiText(null);
     setColorChoice('auto');
     setManualDimensionScores({});
+    aiPredictedScoresRef.current = {};
+    userEditedScoresRef.current = false;
     setApiError(null);
     setTargetTime(getCurrentTimeHHMM());
     await clearPendingBackupClip();
@@ -234,6 +243,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     const releaseKeepAlive = startBackgroundSession('Analisi nota vocale in corso');
 
     try {
+      const learningContext = buildAiLearningContext();
       const { ok, data } = await fetchTranscribeWithDebug<{
         transcript?: string;
         bullets?: unknown;
@@ -258,6 +268,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
           durationSeconds: result.durationSeconds,
           sizeBytes: result.sizeBytes,
           recordedAt: result.recordedAt,
+          ...(learningContext ? { learningContext } : {}),
         },
       });
 
@@ -284,27 +295,25 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
 
       const nowIso = new Date().toISOString();
       const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const inferredBase = analyzeEntrySensationDimensions({
+      const mergedDraftScores = getFullSixSensationScores({
         id: 'draft-preview',
         time: targetTime || getCurrentTimeHHMM(),
         transcript: safeTranscript,
         bullets: safeBullets,
         color: aiColor,
         source: 'voice',
+        dimensionScores: aiDimScores,
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      const mergedDraftScores =
-        sanitizeDimensionScores({
-          ...inferredBase,
-          ...aiDimScores,
-        }) ?? {};
 
       setManualText(safeTranscript);
       setDraftBullets(safeBullets);
       setDraftReminders(safeReminders);
       setColorChoice(aiColor);
       setManualDimensionScores(mergedDraftScores);
+      aiPredictedScoresRef.current = mergedDraftScores;
+      userEditedScoresRef.current = false;
       setHasAiDraft(true);
       setLastAiText(safeTranscript);
       setPendingAudio({
@@ -357,6 +366,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     const releaseKeepAlive = startBackgroundSession('Ricalcolo AI in corso');
 
     try {
+      const learningContext = buildAiLearningContext(cleaned);
       const { response, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         reminders?: unknown;
@@ -368,7 +378,11 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: cleaned,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -386,25 +400,23 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         : [];
       const nowIso = new Date().toISOString();
       const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const inferredBase = analyzeEntrySensationDimensions({
+      const mergedScores = getFullSixSensationScores({
         id: 'draft-recalc',
         time: targetTime || getCurrentTimeHHMM(),
         transcript: cleaned,
         bullets: nextBullets,
         color: nextColor,
         source: pendingAudio ? 'voice' : 'text',
+        dimensionScores: aiDimScores,
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      const mergedScores =
-        sanitizeDimensionScores({
-          ...inferredBase,
-          ...aiDimScores,
-        }) ?? {};
 
       setDraftBullets(nextBullets);
       setColorChoice(nextColor);
       setManualDimensionScores(mergedScores);
+      aiPredictedScoresRef.current = mergedScores;
+      userEditedScoresRef.current = false;
       setDraftReminders(nextReminders);
       setHasAiDraft(true);
       setLastAiText(cleaned);
@@ -446,6 +458,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     const releaseKeepAlive = startBackgroundSession('Calcolo colore AI in corso');
 
     try {
+      const learningContext = buildAiLearningContext(cleaned);
       const { response, data } = await fetchApiJsonWithRetry<{
         suggestedColor?: unknown;
         quota?: unknown;
@@ -454,7 +467,11 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: cleaned,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -495,6 +512,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     const releaseKeepAlive = startBackgroundSession('Ricalcolo sensazioni AI in corso');
 
     try {
+      const learningContext = buildAiLearningContext(cleaned);
       const { response, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         dimensionScores?: unknown;
@@ -504,7 +522,11 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: cleaned,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -524,24 +546,22 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
             : inferNoteColorFromText(cleaned, nextBullets);
       const nowIso = new Date().toISOString();
       const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const inferredBase = analyzeEntrySensationDimensions({
+      const mergedScores = getFullSixSensationScores({
         id: 'draft-recalc-sensations',
         time: targetTime || getCurrentTimeHHMM(),
         transcript: cleaned,
         bullets: nextBullets,
         color: effectiveColor,
         source: pendingAudio ? 'voice' : 'text',
+        dimensionScores: aiDimScores,
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      const mergedScores =
-        sanitizeDimensionScores({
-          ...inferredBase,
-          ...aiDimScores,
-        }) ?? {};
 
       setDraftBullets(nextBullets);
       setManualDimensionScores(mergedScores);
+      aiPredictedScoresRef.current = mergedScores;
+      userEditedScoresRef.current = false;
       setHasAiDraft(true);
       setLastAiText(cleaned);
     } catch (err) {
@@ -563,6 +583,8 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     const entryId = crypto.randomUUID();
     const savedClip = await saveAudioClip(entryId, pendingAudio.blob);
     const nowIso = new Date().toISOString();
+    const cleanedText = manualText.trim();
+    const cleanedBullets = draftBullets.map((b) => b.trim()).filter(Boolean);
     const hasManualScores = Object.keys(manualDimensionScores).length > 0;
     const resolvedCol =
       colorChoice !== 'auto'
@@ -570,14 +592,41 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         : hasManualScores
           ? inferNoteColorFromDimensionScores(manualDimensionScores)
           : 'amber';
-    const finalDimScores = sanitizeDimensionScores(manualDimensionScores);
+    const finalDimScores = getFullSixSensationScores({
+      id: entryId,
+      time: targetTime || getCurrentTimeHHMM(),
+      transcript: cleanedText,
+      bullets: cleanedBullets,
+      color: resolvedCol,
+      source: 'voice',
+      dimensionScores: manualDimensionScores,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    if (cleanedText) {
+      const pred = aiPredictedScoresRef.current;
+      const changedFromPredicted = SENSATION_DIMENSION_KEYS.some(
+        (k) => typeof pred[k] === 'number' && Math.abs(finalDimScores[k] - pred[k]!) >= 0.1
+      );
+      if (userEditedScoresRef.current || changedFromPredicted) {
+        recordUserSensationLearning({
+          entryId,
+          text: cleanedText,
+          scores: finalDimScores,
+          predictedBefore: Object.keys(pred).length > 0 ? pred : undefined,
+          color: resolvedCol,
+          forceRecord: userEditedScoresRef.current,
+        });
+      }
+    }
 
     const newEntry: NoteEntry = {
       id: entryId,
       time: targetTime || getCurrentTimeHHMM(),
-      transcript: manualText.trim(),
-      bullets: draftBullets.map((b) => b.trim()).filter(Boolean),
-      ...(finalDimScores ? { dimensionScores: finalDimScores } : {}),
+      transcript: cleanedText,
+      bullets: cleanedBullets,
+      dimensionScores: finalDimScores,
       ...(draftReminders.length > 0 ? { reminders: draftReminders } : {}),
       color: resolvedCol,
       source: 'voice',
@@ -685,29 +734,41 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
             : cleaned
               ? inferNoteColorFromText(cleaned, cleanedBullets)
               : 'amber';
-      const inferredBase = cleaned
-        ? analyzeEntrySensationDimensions({
-            id: entryId,
-            time: targetTime || getCurrentTimeHHMM(),
-            transcript: cleaned,
-            bullets: cleanedBullets,
-            color: quickColor,
-            source: pendingAudio ? 'voice' : 'text',
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          })
-        : {};
-      const finalDimScores = sanitizeDimensionScores({
-        ...inferredBase,
-        ...manualDimensionScores,
+      const finalDimScores = getFullSixSensationScores({
+        id: entryId,
+        time: targetTime || getCurrentTimeHHMM(),
+        transcript: cleaned,
+        bullets: cleanedBullets,
+        color: quickColor,
+        source: pendingAudio ? 'voice' : 'text',
+        dimensionScores: manualDimensionScores,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       });
+
+      if (cleaned) {
+        const pred = aiPredictedScoresRef.current;
+        const changedFromPredicted = SENSATION_DIMENSION_KEYS.some(
+          (k) => typeof pred[k] === 'number' && Math.abs(finalDimScores[k] - pred[k]!) >= 0.1
+        );
+        if (userEditedScoresRef.current || changedFromPredicted) {
+          recordUserSensationLearning({
+            entryId,
+            text: cleaned,
+            scores: finalDimScores,
+            predictedBefore: Object.keys(pred).length > 0 ? pred : undefined,
+            color: quickColor,
+            forceRecord: userEditedScoresRef.current,
+          });
+        }
+      }
 
       const newEntry: NoteEntry = {
         id: entryId,
         time: targetTime || getCurrentTimeHHMM(),
         transcript: cleaned,
         bullets: cleanedBullets,
-        ...(finalDimScores ? { dimensionScores: finalDimScores } : {}),
+        dimensionScores: finalDimScores,
         reminders: cleanedReminders,
         color: quickColor,
         source: pendingAudio ? 'voice' : 'text',
@@ -748,6 +809,7 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
     let aiDimScores: EntryDimensionScores = {};
     let synthesisNotice: string | null = null;
     try {
+      const learningContext = buildAiLearningContext(cleaned);
       const { response, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         reminders?: unknown;
@@ -759,7 +821,11 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ text: cleaned, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: cleaned,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -795,28 +861,54 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
         : extractRemindersLocally(cleaned)
       : [];
 
-    const inferredBase = analyzeEntrySensationDimensions({
+    const aiPredictedScores = getFullSixSensationScores({
       id: entryId,
       time: targetTime || getCurrentTimeHHMM(),
       transcript: cleaned,
       bullets,
       color: finalColor,
       source: pendingAudio ? 'voice' : 'text',
+      dimensionScores: aiDimScores,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    const finalDimScores = sanitizeDimensionScores({
-      ...inferredBase,
-      ...aiDimScores,
-      ...manualDimensionScores,
+    const finalDimScores = getFullSixSensationScores({
+      id: entryId,
+      time: targetTime || getCurrentTimeHHMM(),
+      transcript: cleaned,
+      bullets,
+      color: finalColor,
+      source: pendingAudio ? 'voice' : 'text',
+      dimensionScores: {
+        ...aiDimScores,
+        ...manualDimensionScores,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
     });
+
+    if (
+      userEditedScoresRef.current ||
+      SENSATION_DIMENSION_KEYS.some(
+        (k) => Math.abs(finalDimScores[k] - aiPredictedScores[k]) >= 0.1
+      )
+    ) {
+      recordUserSensationLearning({
+        entryId,
+        text: cleaned,
+        scores: finalDimScores,
+        predictedBefore: aiPredictedScores,
+        color: finalColor,
+        forceRecord: userEditedScoresRef.current,
+      });
+    }
 
     const newEntry: NoteEntry = {
       id: entryId,
       time: targetTime || getCurrentTimeHHMM(),
       transcript: cleaned,
       bullets,
-      ...(finalDimScores ? { dimensionScores: finalDimScores } : {}),
+      dimensionScores: finalDimScores,
       reminders: finalReminders,
       color: finalColor,
       source: pendingAudio ? 'voice' : 'text',
@@ -1061,7 +1153,10 @@ export const VoiceRecorderPanel: React.FC<VoiceRecorderPanelProps> = ({
             allowAutoReset
             compact
             disabled={isRecording || anyAiBusy}
-            onChange={setManualDimensionScores}
+            onChange={(nextScores) => {
+              userEditedScoresRef.current = true;
+              setManualDimensionScores(nextScores);
+            }}
             onRecalculateSensationsAi={() => void handleRecalculateSensationsOnly()}
             canRecalculateSensationsAi={canRecalculateSensations}
             recalculatingSensations={recalculatingScope === 'sensations'}

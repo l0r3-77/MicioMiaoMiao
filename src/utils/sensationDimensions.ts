@@ -1,10 +1,15 @@
 import type {
+  DailyNote,
   EntryDimensionScores,
   NoteColor,
   NoteEntry,
   SensationDimensionKey,
 } from '../types/note';
 import { NEGATIVE_SPLIT_GRADIENT, NOTE_COLORS } from './noteColors';
+import {
+  applyLearnedSensationCalibration,
+  recordUserSensationLearning,
+} from './sensationLearning';
 
 export type { EntryDimensionScores, SensationDimensionKey };
 
@@ -479,7 +484,10 @@ export function inferNoteColorFromDimensionScores(scores: EntryDimensionScores):
   return 'red';
 }
 
-export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensionScores {
+export function analyzeEntrySensationDimensions(
+  entry: NoteEntry,
+  options?: { skipLearning?: boolean }
+): EntryDimensionScores {
   const accum: Record<SensationDimensionKey, { sum: number; weight: number }> = {
     umore: { sum: 0, weight: 0 },
     energia_mentale: { sum: 0, weight: 0 },
@@ -646,22 +654,27 @@ export function analyzeEntrySensationDimensions(entry: NoteEntry): EntryDimensio
     }
   }
 
+  const calibratedResult = options?.skipLearning
+    ? result
+    : applyLearnedSensationCalibration(transcript, result);
+
   if (entry.dimensionScores && typeof entry.dimensionScores === 'object') {
     for (const dim of SENSATION_DIMENSION_KEYS) {
       const explicitVal = entry.dimensionScores[dim];
       if (typeof explicitVal === 'number' && Number.isFinite(explicitVal)) {
-        result[dim] = roundSensationScore(explicitVal);
+        calibratedResult[dim] = roundSensationScore(explicitVal);
       }
     }
   }
 
-  return result;
+  return calibratedResult;
 }
 
 export function getFullSixSensationScores(
-  entry: NoteEntry
+  entry: NoteEntry,
+  options?: { skipLearning?: boolean }
 ): Record<SensationDimensionKey, number> {
-  const analyzed = analyzeEntrySensationDimensions(entry);
+  const analyzed = analyzeEntrySensationDimensions(entry, options);
   const colorMeta = NOTE_COLORS[entry.color] || NOTE_COLORS.amber;
   const fallbackVal = roundSensationScore(colorMeta.valenceScore);
   return {
@@ -678,6 +691,68 @@ export function getFullSixSensationScores(
     ansia: analyzed.ansia !== undefined ? roundSensationScore(analyzed.ansia) : fallbackVal,
     focus: analyzed.focus !== undefined ? roundSensationScore(analyzed.focus) : fallbackVal,
   };
+}
+
+export function backfillDailyNotesSensationScores(
+  notes: DailyNote[]
+): { notes: DailyNote[]; changed: boolean } {
+  let changed = false;
+  const nextNotes = notes.map((dn) => {
+    let dayChanged = false;
+    const nextEntries = dn.entries.map((entry) => {
+      const existing = entry.dimensionScores;
+      const fullScores = getFullSixSensationScores(entry, { skipLearning: true });
+      const needsFill =
+        !existing ||
+        SENSATION_DIMENSION_KEYS.some(
+          (k) =>
+            typeof existing[k] !== 'number' ||
+            !Number.isFinite(existing[k]) ||
+            Math.abs(roundSensationScore(existing[k]!) - fullScores[k]) >= 0.05
+        );
+      if (!needsFill) {
+        return entry;
+      }
+      dayChanged = true;
+      changed = true;
+      return {
+        ...entry,
+        dimensionScores: fullScores,
+      };
+    });
+    return dayChanged ? { ...dn, entries: nextEntries } : dn;
+  });
+  return { notes: nextNotes, changed };
+}
+
+export function seedLearningFromDailyNotes(notes: DailyNote[]): void {
+  for (const dn of notes) {
+    for (const entry of dn.entries) {
+      const cleanText = (entry.transcript || '').trim();
+      if (!cleanText || cleanText === '[SILENZIO]') continue;
+      if (!entry.dimensionScores || Object.keys(entry.dimensionScores).length === 0) continue;
+
+      const baseline = getFullSixSensationScores(
+        { ...entry, dimensionScores: undefined },
+        { skipLearning: true }
+      );
+      const fullCurrent = getFullSixSensationScores(entry, { skipLearning: true });
+      const hasCustomization = SENSATION_DIMENSION_KEYS.some(
+        (k) =>
+          typeof entry.dimensionScores?.[k] === 'number' &&
+          Math.abs(fullCurrent[k] - baseline[k]) >= 0.1
+      );
+      if (hasCustomization) {
+        recordUserSensationLearning({
+          entryId: entry.id,
+          text: cleanText,
+          scores: fullCurrent,
+          predictedBefore: baseline,
+          color: entry.color,
+        });
+      }
+    }
+  }
 }
 
 const DIMENSION_DESCRIPTORS: Record<

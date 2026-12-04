@@ -919,11 +919,17 @@ const REMINDERS_GUIDE_PROMPT = `4. "reminders": cerca nel testo:
    - DOMANDE che l'utente si pone e RIFLESSIONI / POSSIBILI SOLUZIONI che si dà, soprattutto su benessere, focus, concentrazione, stile e modo di vivere, scelte o abitudini (es. qualsiasi domanda con "?", "mi chiedo...", "come posso...", "cosa potrei fare per...", "perché continuo a...", "una soluzione sarebbe...", "potrei provare a...").
    Riporta l'INTERA frase o domanda originale completa (compreso eventuale punto interrogativo "?") così come detta, senza riassumerla né tagliarla. Se non ci sono frasi o domande di questo tipo o se transcript è "[SILENZIO]", restituisci [].`;
 
+function sanitizeLearningContext(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\r\n/g, '\n').trim().slice(0, 2400);
+}
+
 async function transcribeAndSynthesizeWithFailover(
   ai: GoogleGenAI,
   audioBase64: string,
   mimeType: string,
-  traceId?: string
+  traceId?: string,
+  learningContext = ''
 ): Promise<TranscribeSynthesisResult> {
   const audioBuffer = Buffer.from(audioBase64, 'base64');
   let uploadedFile: { uri?: string; mimeType?: string; name?: string } | null = null;
@@ -994,7 +1000,11 @@ async function transcribeAndSynthesizeWithFailover(
 2. "bullets": individua SUBITO da questo stesso audio da 2 a 4 punti brevi sulle sensazioni, stato d'animo, stress, energia, focus o bisogni della persona (esempi: "Umore: sereno", "Stress: medio-alto", "Energia: stanca", "Focus: esaurito", "Sensazione: sollievo", "Bisogno: fare una pausa"). Deduci le sensazioni sia dalle parole sia dal tono. Niente trattini o pallini iniziali. Se transcript è "[SILENZIO]", restituisci [].
 ${COLOR_GUIDE_PROMPT}
 ${REMINDERS_GUIDE_PROMPT}
-${DIMENSION_SCORES_GUIDE_PROMPT}`,
+${DIMENSION_SCORES_GUIDE_PROMPT}${
+  learningContext
+    ? `\n\nCALIBRAZIONE PERSONALIZZATA DELL'UTENTE (APPRENDIMENTO DA STORICO):\n${learningContext}`
+    : ''
+}`,
                     },
                   ],
                 },
@@ -1092,7 +1102,7 @@ ${DIMENSION_SCORES_GUIDE_PROMPT}`,
 
         if (transcript && transcript !== '[SILENZIO]' && (bullets.length === 0 || !dimensionScores)) {
           try {
-            const fallback = await synthesizeMoodBullets(ai, transcript, false);
+            const fallback = await synthesizeMoodBullets(ai, transcript, false, traceId, learningContext);
             if (bullets.length === 0) bullets = fallback.bullets;
             if (!dimensionScores && fallback.dimensionScores) {
               dimensionScores = fallback.dimensionScores;
@@ -1179,7 +1189,7 @@ ${DIMENSION_SCORES_GUIDE_PROMPT}`,
         let dimensionScores: ServerDimensionScores | undefined;
         if (transcript && transcript !== '[SILENZIO]') {
           try {
-            const synth = await synthesizeMoodBullets(ai, transcript, false, traceId);
+            const synth = await synthesizeMoodBullets(ai, transcript, false, traceId, learningContext);
             bullets = synth.bullets;
             reminders = synth.reminders;
             suggestedColor = synth.suggestedColor;
@@ -1225,7 +1235,8 @@ async function synthesizeMoodBullets(
   ai: GoogleGenAI,
   text: string,
   isDailyOverview = false,
-  traceId?: string
+  traceId?: string,
+  learningContext = ''
 ): Promise<{
   bullets: string[];
   reminders: string[];
@@ -1254,7 +1265,11 @@ ${text}
 1. "bullets": una sintesi in 2-4 punti molto brevi e diretti in italiano. Usa etichette sintetiche chiare quando pertinenti (esempi: "Stress: alto", "Focus: esaurito", "Energia: bassa", "Umore: teso", "Bisogno: staccare e riposare"). Non aggiungere trattini o pallini iniziali.
 ${COLOR_GUIDE_PROMPT}
 ${REMINDERS_GUIDE_PROMPT}
-${DIMENSION_SCORES_GUIDE_PROMPT}
+${DIMENSION_SCORES_GUIDE_PROMPT}${
+  learningContext
+    ? `\n\nCALIBRAZIONE PERSONALIZZATA DELL'UTENTE (APPRENDIMENTO DA STORICO):\n${learningContext}`
+    : ''
+}
 
 Testo dell'appunto:
 """
@@ -1597,12 +1612,14 @@ export function createApiApp(): express.Express {
         durationSeconds,
         sizeBytes,
         recordedAt,
+        learningContext,
       } = req.body as {
         audioBase64?: string;
         mimeType?: string;
         durationSeconds?: number;
         sizeBytes?: number;
         recordedAt?: string;
+        learningContext?: unknown;
       };
 
       if (!audioBase64 || typeof audioBase64 !== 'string') {
@@ -1611,10 +1628,11 @@ export function createApiApp(): express.Express {
 
       const now = new Date();
       const cleanMime = normalizeAudioMimeType(mimeType);
+      const cleanLearning = sanitizeLearningContext(learningContext);
       const ai = getGeminiClient();
 
       const { transcript, bullets, reminders, suggestedColor, dimensionScores } =
-        await transcribeAndSynthesizeWithFailover(ai, audioBase64, cleanMime, traceId);
+        await transcribeAndSynthesizeWithFailover(ai, audioBase64, cleanMime, traceId, cleanLearning);
 
       if (!transcript || transcript === '[SILENZIO]' || transcript.toLowerCase() === 'silenzio') {
         return res.status(422).json({
@@ -1653,21 +1671,24 @@ export function createApiApp(): express.Express {
   app.post('/api/notes/summarize-mood', async (req, res) => {
     const traceId = (res.locals.transcribeTraceId as string | undefined) || resolveTraceId(req);
     try {
-      const { text, isDailyOverview } = req.body as {
+      const { text, isDailyOverview, learningContext } = req.body as {
         text?: string;
         isDailyOverview?: boolean;
+        learningContext?: unknown;
       };
 
       if (!text || typeof text !== 'string' || !text.trim()) {
         return res.status(400).json({ error: 'Nessun testo da analizzare.', traceId });
       }
 
+      const cleanLearning = Boolean(isDailyOverview) ? '' : sanitizeLearningContext(learningContext);
       const ai = getGeminiClient();
       const { bullets, reminders, suggestedColor, dimensionScores } = await synthesizeMoodBullets(
         ai,
         text.trim(),
         Boolean(isDailyOverview),
-        traceId
+        traceId,
+        cleanLearning
       );
 
       return res.json({

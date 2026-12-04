@@ -29,10 +29,15 @@ import { getNekoForDate } from '../utils/nekoCatalog';
 import { publishQuotaSnapshot } from '../utils/quotaTracker';
 import { extractRemindersLocally, mergeReminders } from '../utils/reminderExtractor';
 import {
-  analyzeEntrySensationDimensions,
+  SENSATION_DIMENSION_KEYS,
+  getFullSixSensationScores,
   inferNoteColorFromDimensionScores,
   sanitizeDimensionScores,
 } from '../utils/sensationDimensions';
+import {
+  buildAiLearningContext,
+  recordUserSensationLearning,
+} from '../utils/sensationLearning';
 import { fetchTranscribeWithDebug } from '../utils/transcribeDebugLog';
 import { CatIllustration } from './CatIllustration';
 import { SensationScoreSelector } from './SensationScoreSelector';
@@ -70,8 +75,13 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       : []
   );
   const [dimensionScores, setDimensionScores] = useState<EntryDimensionScores>(
-    () => sanitizeDimensionScores(entry.dimensionScores) ?? {}
+    () => getFullSixSensationScores(entry)
   );
+  const predictedScoresRef = React.useRef<EntryDimensionScores>(
+    sanitizeDimensionScores(entry.dimensionScores) ??
+      getFullSixSensationScores({ ...entry, dimensionScores: undefined })
+  );
+  const userEditedScoresRef = React.useRef(false);
   const [reminders, setReminders] = useState<string[]>(() =>
     Array.isArray(entry.reminders)
       ? entry.reminders.map((r) => String(r ?? ''))
@@ -157,6 +167,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     setAiError(null);
     const releaseKeepAlive = startBackgroundSession('Ricalcolo completo AI in corso');
     try {
+      const learningContext = buildAiLearningContext(safeTranscript);
       const { response: res, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         reminders?: unknown;
@@ -166,7 +177,11 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       }>('/api/notes/summarize-mood', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: safeTranscript, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: safeTranscript,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -193,20 +208,16 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       }
 
       const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const inferredScores = analyzeEntrySensationDimensions({
+      const mergedScores = getFullSixSensationScores({
         ...entry,
         color: nextColor,
         transcript: safeTranscript,
         bullets: nextBullets,
-        dimensionScores: undefined,
+        dimensionScores: aiDimScores,
       });
-      const mergedScores = sanitizeDimensionScores({
-        ...inferredScores,
-        ...aiDimScores,
-      });
-      if (mergedScores) {
-        setDimensionScores(mergedScores);
-      }
+      setDimensionScores(mergedScores);
+      predictedScoresRef.current = mergedScores;
+      userEditedScoresRef.current = false;
       if (autoExtractReminders) {
         setReminders(mergeReminders(data.reminders, safeTranscript));
       }
@@ -234,6 +245,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     setAiError(null);
     const releaseKeepAlive = startBackgroundSession('Calcolo colore AI in corso');
     try {
+      const learningContext = buildAiLearningContext(safeTranscript);
       const { response: res, data } = await fetchApiJsonWithRetry<{
         suggestedColor?: unknown;
         quota?: unknown;
@@ -241,7 +253,11 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       }>('/api/notes/summarize-mood', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: safeTranscript, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: safeTranscript,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -276,6 +292,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     setAiError(null);
     const releaseKeepAlive = startBackgroundSession('Ricalcolo sensazioni AI in corso');
     try {
+      const learningContext = buildAiLearningContext(safeTranscript);
       const { response: res, data } = await fetchApiJsonWithRetry<{
         bullets?: unknown;
         dimensionScores?: unknown;
@@ -284,7 +301,11 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       }>('/api/notes/summarize-mood', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: safeTranscript, isDailyOverview: false }),
+        body: JSON.stringify({
+          text: safeTranscript,
+          isDailyOverview: false,
+          ...(learningContext ? { learningContext } : {}),
+        }),
       });
       if (data?.quota) {
         publishQuotaSnapshot(data.quota);
@@ -299,20 +320,16 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       setBullets(nextBullets);
 
       const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const inferredScores = analyzeEntrySensationDimensions({
+      const mergedScores = getFullSixSensationScores({
         ...entry,
         color,
         transcript: safeTranscript,
         bullets: nextBullets,
-        dimensionScores: undefined,
+        dimensionScores: aiDimScores,
       });
-      const mergedScores = sanitizeDimensionScores({
-        ...inferredScores,
-        ...aiDimScores,
-      });
-      if (mergedScores) {
-        setDimensionScores(mergedScores);
-      }
+      setDimensionScores(mergedScores);
+      predictedScoresRef.current = mergedScores;
+      userEditedScoresRef.current = false;
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Errore nel ricalcolo sensazioni.');
     } finally {
@@ -330,6 +347,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     const releaseKeepAlive = startBackgroundSession('Trascrizione audio in corso');
     try {
       const base64 = await blobToBase64(audioBlob);
+      const learningContext = buildAiLearningContext();
       const { ok, data } = await fetchTranscribeWithDebug<{
         transcript?: string;
         bullets?: unknown;
@@ -347,6 +365,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
           durationSeconds: entry.audioMetadata?.durationSeconds || 1,
           sizeBytes: audioBlob.size,
           recordedAt: entry.audioMetadata?.recordedAt || entry.createdAt,
+          ...(learningContext ? { learningContext } : {}),
         },
       });
       if (data?.quota) {
@@ -379,20 +398,16 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       setColor(nextColor);
 
       const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const inferredScores = analyzeEntrySensationDimensions({
+      const mergedScores = getFullSixSensationScores({
         ...entry,
         color: nextColor,
         transcript: nextTranscript,
         bullets: nextBullets,
-        dimensionScores: undefined,
+        dimensionScores: aiDimScores,
       });
-      const mergedScores = sanitizeDimensionScores({
-        ...inferredScores,
-        ...aiDimScores,
-      });
-      if (mergedScores) {
-        setDimensionScores(mergedScores);
-      }
+      setDimensionScores(mergedScores);
+      predictedScoresRef.current = mergedScores;
+      userEditedScoresRef.current = false;
       if (autoExtractReminders) {
         setReminders(mergeReminders(data.reminders, nextTranscript));
       }
@@ -409,7 +424,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     }
   };
 
-  const fallbackComputedScores = analyzeEntrySensationDimensions({
+  const fallbackComputedScores = getFullSixSensationScores({
     ...entry,
     color,
     transcript,
@@ -423,13 +438,39 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     const cleanedBullets = bullets.map((b) => (b || '').trim()).filter(Boolean);
     const cleanedReminders = reminders.map((r) => (r || '').trim()).filter(Boolean);
     const cleanedDimensionScores = sanitizeDimensionScores(dimensionScores);
-    onSaveEntry(dailyNote.date, date || dailyNote.date, {
+    const finalSixScores = getFullSixSensationScores({
       ...entry,
       time: time || entry.time,
       color,
       transcript: safeTranscript,
       bullets: cleanedBullets,
       dimensionScores: cleanedDimensionScores,
+    });
+
+    if (safeTranscript) {
+      const pred = predictedScoresRef.current;
+      const changedFromPredicted = SENSATION_DIMENSION_KEYS.some(
+        (k) => typeof pred[k] === 'number' && Math.abs(finalSixScores[k] - pred[k]!) >= 0.1
+      );
+      if (userEditedScoresRef.current || changedFromPredicted) {
+        recordUserSensationLearning({
+          entryId: entry.id,
+          text: safeTranscript,
+          scores: finalSixScores,
+          predictedBefore: Object.keys(pred).length > 0 ? pred : undefined,
+          color,
+          forceRecord: userEditedScoresRef.current,
+        });
+      }
+    }
+
+    onSaveEntry(dailyNote.date, date || dailyNote.date, {
+      ...entry,
+      time: time || entry.time,
+      color,
+      transcript: safeTranscript,
+      bullets: cleanedBullets,
+      dimensionScores: finalSixScores,
       reminders: cleanedReminders,
       ...(entry.audioMetadata
         ? {
@@ -612,7 +653,10 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
                 fallbackScores={fallbackComputedScores}
                 allowAutoReset
                 disabled={isSynthesizing || isTranscribing}
-                onChange={setDimensionScores}
+                onChange={(nextScores) => {
+                  userEditedScoresRef.current = true;
+                  setDimensionScores(nextScores);
+                }}
                 onRecalculateSensationsAi={() => void handleRecalculateSensationsOnly()}
                 canRecalculateSensationsAi={Boolean((transcript || '').trim())}
                 recalculatingSensations={recalculatingScope === 'sensations'}

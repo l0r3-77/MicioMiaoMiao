@@ -45,8 +45,8 @@ import {
 } from '../utils/noteColors';
 import {
   SENSATION_DIMENSIONS,
-  analyzeEntrySensationDimensions,
   describeDimensionState,
+  getFullSixSensationScores,
   type EntryDimensionScores,
   type SensationDimensionKey,
 } from '../utils/sensationDimensions';
@@ -793,11 +793,11 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     return usedColorStats[0] || null;
   }, [usedColorStats]);
 
-  // Analyze all non-date-filtered entries across the 6 sensation dimensions (re-analyzes existing notes too)
+  // Analyze all non-date-filtered entries across all 6 sensation dimensions (ensuring every saved/backfilled score reaches stats)
   const dimensionScoresByEntryId = useMemo(() => {
     const map = new Map<string, EntryDimensionScores>();
     for (const item of nonDateFilteredEntries) {
-      map.set(item.entry.id, analyzeEntrySensationDimensions(item.entry));
+      map.set(item.entry.id, getFullSixSensationScores(item.entry));
     }
     return map;
   }, [nonDateFilteredEntries]);
@@ -1767,13 +1767,24 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
         const { area, body } = splitSensationAreaAndBody(clean);
         const mappedDim = areaToDimKey[area];
         const dimScore = mappedDim ? dimScores?.[mappedDim] : undefined;
-        const tone =
-          typeof dimScore === 'number'
-            ? scoreToValence(dimScore)
-            : classifySensationTone(clean, item.entry.color);
+        const bulletTone = classifySensationTone(clean, item.entry.color);
+        const tone = typeof dimScore === 'number' ? scoreToValence(dimScore) : bulletTone;
+        const hasExplicitEditedScore =
+          mappedDim !== undefined && typeof item.entry.dimensionScores?.[mappedDim] === 'number';
+        const resolvedBody =
+          mappedDim && typeof dimScore === 'number' && hasExplicitEditedScore && tone !== bulletTone
+            ? describeDimensionState(mappedDim, dimScore).body
+            : body;
         coveredAreas.add(area);
         pushToneBucket(tone);
-        rawItems.push({ rawText: clean, area, body, tone, color: item.entry.color, weight: w });
+        rawItems.push({
+          rawText: area === 'Sensazione' ? resolvedBody : `${area}: ${resolvedBody}`,
+          area,
+          body: resolvedBody,
+          tone,
+          color: item.entry.color,
+          weight: w,
+        });
       }
 
       // Complement with analyzed 6-dimension states (including Focus, Ansia, Energia, etc.)

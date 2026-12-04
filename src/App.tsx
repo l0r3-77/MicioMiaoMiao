@@ -87,13 +87,19 @@ import {
 } from './utils/clipboardHelper';
 import { publishQuotaSnapshot } from './utils/quotaTracker';
 import { extractRemindersLocally } from './utils/reminderExtractor';
-import { sanitizeDimensionScores } from './utils/sensationDimensions';
+import {
+  backfillDailyNotesSensationScores,
+  sanitizeDimensionScores,
+  seedLearningFromDailyNotes,
+} from './utils/sensationDimensions';
+import { mergeLearnedSensationExamples } from './utils/sensationLearning';
 import { sessionUiState } from './utils/sessionUiState';
 import { applyThemeToDocument, subscribeSystemThemeChanges } from './utils/themeSystem';
 
 const STORAGE_KEY = 'agendavoce_daily_notes_v2';
 const LEGACY_STORAGE_KEY = 'agendavoce_notes_v1';
 const NIGHT_OWL_MIGRATION_KEY = 'miciomiao_night_owl_migrated_v2';
+const SENSATION_BACKFILL_MIGRATION_KEY = 'miciomiao_sensation_scores_backfilled_v1';
 
 type DesktopSection =
   | AgendaViewMode
@@ -265,6 +271,18 @@ function loadStoredDailyNotes(): DailyNote[] {
       loaded = migrated.notes;
       localStorage.setItem(NIGHT_OWL_MIGRATION_KEY, '1');
       if (loaded.length > 0 || migrated.changed) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
+      }
+    }
+
+    // Seed adaptive learning from any previously user-adjusted entries before backfilling
+    seedLearningFromDailyNotes(loaded);
+
+    if (localStorage.getItem(SENSATION_BACKFILL_MIGRATION_KEY) !== '1') {
+      const backfilled = backfillDailyNotesSensationScores(loaded);
+      loaded = backfilled.notes;
+      localStorage.setItem(SENSATION_BACKFILL_MIGRATION_KEY, '1');
+      if (loaded.length > 0 || backfilled.changed) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
       }
     }
@@ -983,8 +1001,12 @@ export default function App() {
     mode: 'merge' | 'replace'
   ) => {
     const restoredClips = await restoreAudioClipsFromBackup(payload.audioClips);
+    const backfilledIncoming = backfillDailyNotesSensationScores(payload.dailyNotes).notes;
+
     if (mode === 'replace') {
-      setDailyNotes(payload.dailyNotes);
+      mergeLearnedSensationExamples(payload.learnedSensationExamples ?? [], 'replace');
+      seedLearningFromDailyNotes(backfilledIncoming);
+      setDailyNotes(backfilledIncoming);
       setTodoItems(payload.todoItems ?? []);
       setOrganizeItems(payload.organizeItems ?? []);
       if (payload.layouts) {
@@ -1012,7 +1034,11 @@ export default function App() {
         }
       }
     } else {
-      setDailyNotes((prev) => mergeDailyNotesFromBackup(prev, payload.dailyNotes));
+      if (payload.learnedSensationExamples && payload.learnedSensationExamples.length > 0) {
+        mergeLearnedSensationExamples(payload.learnedSensationExamples, 'merge');
+      }
+      seedLearningFromDailyNotes(backfilledIncoming);
+      setDailyNotes((prev) => mergeDailyNotesFromBackup(prev, backfilledIncoming));
       if (payload.todoItems && payload.todoItems.length > 0) {
         setTodoItems((prev) => {
           const map = new Map(prev.map((t) => [t.id, t]));
@@ -1054,7 +1080,7 @@ export default function App() {
         }
       }
     }
-    const entriesCount = payload.dailyNotes.reduce((acc, d) => acc + d.entries.length, 0);
+    const entriesCount = backfilledIncoming.reduce((acc, d) => acc + d.entries.length, 0);
     const todoCount = payload.todoItems?.length ?? 0;
     const orgCount = payload.organizeItems?.length ?? 0;
     const parts = [`${entriesCount} appunti`];
