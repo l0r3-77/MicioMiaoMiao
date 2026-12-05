@@ -123,7 +123,7 @@ export interface LearnedSensationExample {
   entryId: string;
   text: string;
   tokens: string[];
-  scores: Record<SensationDimensionKey, number>;
+  scores: EntryDimensionScores;
   predictedBefore?: EntryDimensionScores;
   modifiedDimensions: SensationDimensionKey[];
   color: NoteColor;
@@ -187,31 +187,6 @@ export function extractLearningTokens(text: string): string[] {
   return tokens.slice(0, 44);
 }
 
-function sanitizeFullScores(raw: unknown): Record<SensationDimensionKey, number> | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const src = raw as Record<string, unknown>;
-  const out: Partial<Record<SensationDimensionKey, number>> = {};
-  let validCount = 0;
-  for (const k of DIM_KEYS) {
-    const val = src[k];
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      out[k] = roundScore(val);
-      validCount++;
-    }
-  }
-  if (validCount === 0) return null;
-  const defined = Object.values(out).filter((v): v is number => typeof v === 'number');
-  const avg = defined.reduce((a, b) => a + b, 0) / defined.length;
-  return {
-    umore: out.umore ?? roundScore(avg),
-    energia_mentale: out.energia_mentale ?? roundScore(avg),
-    energia_fisica: out.energia_fisica ?? roundScore(avg),
-    stress: out.stress ?? roundScore(avg),
-    ansia: out.ansia ?? roundScore(avg),
-    focus: out.focus ?? roundScore(avg),
-  };
-}
-
 function sanitizePartialScores(raw: unknown): EntryDimensionScores | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const src = raw as Record<string, unknown>;
@@ -234,7 +209,7 @@ export function sanitizeLearnedExamples(raw: unknown): LearnedSensationExample[]
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
     const text = typeof r.text === 'string' ? r.text.trim().slice(0, 500) : '';
-    const scores = sanitizeFullScores(r.scores);
+    const scores = sanitizePartialScores(r.scores);
     if (!text || !scores) continue;
     const entryId =
       typeof r.entryId === 'string' && r.entryId.trim()
@@ -341,22 +316,24 @@ export function recordUserSensationLearning(params: {
   const cleanText = (params.text || '').trim();
   if (!cleanText || cleanText === '[SILENZIO]') return;
 
-  const fullScores = sanitizeFullScores(params.scores);
-  if (!fullScores) return;
+  const cleanScores = sanitizePartialScores(params.scores);
+  if (!cleanScores) return;
 
   const modifiedDimensions: SensationDimensionKey[] = [];
   if (params.predictedBefore) {
     for (const k of DIM_KEYS) {
+      const val = cleanScores[k];
+      if (typeof val !== 'number') continue;
       const pred = params.predictedBefore[k];
-      if (typeof pred === 'number' && Math.abs(fullScores[k] - pred) >= 0.1) {
+      if (typeof pred === 'number' && Math.abs(val - pred) >= 0.1) {
         modifiedDimensions.push(k);
-      } else if (pred === undefined && typeof params.scores[k] === 'number') {
+      } else if (pred === undefined) {
         modifiedDimensions.push(k);
       }
     }
   } else {
     for (const k of DIM_KEYS) {
-      if (typeof params.scores[k] === 'number') {
+      if (typeof cleanScores[k] === 'number') {
         modifiedDimensions.push(k);
       }
     }
@@ -370,9 +347,12 @@ export function recordUserSensationLearning(params: {
     entryId: params.entryId,
     text: cleanText.slice(0, 500),
     tokens: extractLearningTokens(cleanText),
-    scores: fullScores,
+    scores: cleanScores,
     ...(params.predictedBefore ? { predictedBefore: sanitizePartialScores(params.predictedBefore) } : {}),
-    modifiedDimensions: modifiedDimensions.length > 0 ? modifiedDimensions : [...DIM_KEYS],
+    modifiedDimensions:
+      modifiedDimensions.length > 0
+        ? modifiedDimensions
+        : DIM_KEYS.filter((k) => typeof cleanScores[k] === 'number'),
     color: params.color,
     updatedAt: new Date().toISOString(),
   };
@@ -423,9 +403,10 @@ function computeDimensionBiases(
     let weightSum = 0;
     let count = 0;
     examples.forEach((ex, idx) => {
+      const actual = ex.scores[k];
       const pred = ex.predictedBefore?.[k];
-      if (typeof pred !== 'number') return;
-      const diff = ex.scores[k] - pred;
+      if (typeof actual !== 'number' || typeof pred !== 'number') return;
+      const diff = actual - pred;
       if (Math.abs(diff) < 0.05) return;
       const recency = Math.max(0.4, 1 - idx * 0.02);
       deltaSum += diff * recency;
@@ -478,9 +459,11 @@ export function applyLearnedSensationCalibration(
     let maxMatchStrength = 0;
 
     for (const m of scoredMatches) {
+      const scoreVal = m.ex.scores[k];
+      if (typeof scoreVal !== 'number') continue;
       const wasModified = m.ex.modifiedDimensions.includes(k);
       const w = m.sim * m.recency * (wasModified ? 1.85 : 0.9);
-      knnSum += m.ex.scores[k] * w;
+      knnSum += scoreVal * w;
       knnWeightSum += w;
       if (m.sim * (wasModified ? 1.1 : 0.85) > maxMatchStrength) {
         maxMatchStrength = Math.min(1, m.sim * (wasModified ? 1.1 : 0.85));
@@ -537,10 +520,14 @@ export function buildAiLearningContext(queryText?: string): string {
   for (const ex of ranked) {
     const snippet = ex.text.replace(/\s+/g, ' ').slice(0, 150);
     const s = ex.scores;
-    lines.push(
-      `- "${snippet}" -> {umore:${s.umore}, energia_mentale:${s.energia_mentale}, energia_fisica:${s.energia_fisica}, stress:${s.stress}, ansia:${s.ansia}, focus:${s.focus}}`
+    const scorePairs = DIM_KEYS.filter((k) => typeof s[k] === 'number').map(
+      (k) => `${DIM_LABELS[k]}:${s[k]}`
     );
+    if (scorePairs.length === 0) continue;
+    lines.push(`- "${snippet}" -> {${scorePairs.join(', ')}}`);
   }
+
+  if (lines.length === 0) return '';
 
   let context = `Esempi calibrati dall'utente (applica il suo stesso metro per "dimensionScores"):\n${lines.join('\n')}`;
   if (biasParts.length > 0) {

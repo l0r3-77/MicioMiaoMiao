@@ -32,6 +32,7 @@ export interface NoteEntry {
   transcript: string;
   bullets: string[]; // Sintesi automatica su stati d'animo, stress, focus e sensazioni
   dimensionScores?: EntryDimensionScores; // Punteggi 6 sensazioni (-2..+2, anche intermedi) da AI o modificati manualmente
+  preserveUnselectedDimensions?: boolean; // true se salvato lasciando alcune o tutte le sensazioni non selezionate
   reminders?: string[]; // Frasi estratte automaticamente con cose fondamentali da ricordare
   color: NoteColor; // Colore evidenziatore (assegnato automaticamente dall'AI o modificato manualmente)
   source: 'voice' | 'text';

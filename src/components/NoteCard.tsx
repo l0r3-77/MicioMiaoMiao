@@ -10,7 +10,7 @@ import {
   Pin,
   RefreshCw,
 } from 'lucide-react';
-import type { DailyNote, NoteColor, NoteEntry } from '../types/note';
+import type { DailyNote, EntryDimensionScores, NoteColor, NoteEntry } from '../types/note';
 import {
   compareExtendedDayTimes,
   formatDuration,
@@ -22,7 +22,6 @@ import { NOTE_COLOR_LIST, NOTE_COLORS } from '../utils/noteColors';
 import {
   SENSATION_DIMENSIONS,
   formatSensationScore,
-  getFullSixSensationScores,
   getSensationScoreVisual,
 } from '../utils/sensationDimensions';
 
@@ -35,6 +34,7 @@ interface DailyNoteCardProps {
   colorFilter?: NoteColor | 'all';
   searchQuery?: string;
   highlightedEntryId?: string | null;
+  carriedScoresByEntryId?: Map<string, EntryDimensionScores>;
   onSelectEntry: (dailyNote: DailyNote, entry: NoteEntry) => void;
   onTogglePinDay: (date: string) => void;
   onUpdateDayTitle: (date: string, newTitle: string) => void;
@@ -49,6 +49,7 @@ export const DailyNoteCard: React.FC<DailyNoteCardProps> = ({
   colorFilter = 'all',
   searchQuery = '',
   highlightedEntryId = null,
+  carriedScoresByEntryId,
   onSelectEntry,
   onTogglePinDay,
   onUpdateDayTitle,
@@ -440,16 +441,57 @@ export const DailyNoteCard: React.FC<DailyNoteCardProps> = ({
                 >
                   {zoomLevel === 'sensations' && !compact ? (
                     (() => {
-                      const sixScores = getFullSixSensationScores(entry);
+                      const carriedScores =
+                        carriedScoresByEntryId?.get(entry.id) ?? entry.dimensionScores;
                       return (
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                           {SENSATION_DIMENSIONS.map((dim) => {
-                            const val = sixScores[dim.key];
-                            const vis = getSensationScoreVisual(val);
+                            const explicitVal = entry.dimensionScores?.[dim.key];
+                            const hasExplicit =
+                              typeof explicitVal === 'number' && Number.isFinite(explicitVal);
+                            const effectiveVal = hasExplicit
+                              ? explicitVal
+                              : carriedScores?.[dim.key];
+                            const hasVal =
+                              typeof effectiveVal === 'number' && Number.isFinite(effectiveVal);
+
+                            if (!hasVal) {
+                              return (
+                                <div
+                                  key={dim.key}
+                                  title={`${dim.label}: non selezionata`}
+                                  className="flex items-center justify-between gap-1.5 rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-card-alt)] px-2.5 py-1.5 opacity-70"
+                                >
+                                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className="h-2.5 w-2.5 rounded-full shrink-0 border border-black/10 bg-[var(--app-border-soft)]"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="text-[11px] font-medium text-[var(--app-text-muted)] truncate">
+                                      {dim.shortLabel}
+                                    </span>
+                                  </span>
+                                  <span className="font-mono text-xs font-semibold text-[var(--app-text-subtle)] shrink-0">
+                                    —
+                                  </span>
+                                </div>
+                              );
+                            }
+
+                            const vis = getSensationScoreVisual(effectiveVal);
                             return (
                               <div
                                 key={dim.key}
-                                className={`flex items-center justify-between gap-1.5 rounded-xl border px-2.5 py-1.5 ${vis.badgeBgClass} ${vis.badgeBorderClass}`}
+                                title={
+                                  hasExplicit
+                                    ? `${dim.label}: ${formatSensationScore(effectiveVal)}`
+                                    : `${dim.label}: ${formatSensationScore(effectiveVal)} (invariata dalla nota precedente)`
+                                }
+                                className={`flex items-center justify-between gap-1.5 rounded-xl border px-2.5 py-1.5 ${
+                                  vis.badgeBgClass
+                                } ${vis.badgeBorderClass} ${
+                                  hasExplicit ? '' : 'border-dashed opacity-75'
+                                }`}
                               >
                                 <span className="inline-flex items-center gap-1.5 min-w-0">
                                   <span
@@ -465,7 +507,7 @@ export const DailyNoteCard: React.FC<DailyNoteCardProps> = ({
                                   className="font-mono text-xs font-bold tabular-nums shrink-0"
                                   style={{ color: vis.textColor }}
                                 >
-                                  {formatSensationScore(val)}
+                                  {formatSensationScore(effectiveVal)}
                                 </span>
                               </div>
                             );

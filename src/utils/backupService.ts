@@ -342,6 +342,7 @@ export function validateAndParseBackupJson(rawText: string): AgendaVoceBackupPay
               ? e.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
               : [],
             ...(dimScores ? { dimensionScores: dimScores } : {}),
+            ...(e.preserveUnselectedDimensions ? { preserveUnselectedDimensions: true } : {}),
             ...(Array.isArray(e.reminders)
               ? {
                   reminders: e.reminders

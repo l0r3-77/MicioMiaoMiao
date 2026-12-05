@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pin, Plus, ZoomIn, ZoomOut } from 'lucide-react';
-import type { AgendaViewMode, DailyNote, NoteColor, NoteEntry } from '../types/note';
+import type { AgendaViewMode, DailyNote, EntryDimensionScores, NoteColor, NoteEntry } from '../types/note';
 import {
   addDaysISO,
   compareExtendedDayTimes,
@@ -20,7 +20,6 @@ import { NOTE_COLORS } from '../utils/noteColors';
 import {
   SENSATION_DIMENSIONS,
   formatSensationScore,
-  getFullSixSensationScores,
   getSensationScoreVisual,
 } from '../utils/sensationDimensions';
 import { computeDayColorBreakdown } from '../utils/timeWeighting';
@@ -55,6 +54,7 @@ interface SharedAgendaProps {
   searchQuery: string;
   defaultZoomLevel?: DailyZoomLevel;
   highlightedEntryId?: string | null;
+  carriedScoresByEntryId?: Map<string, EntryDimensionScores>;
   sectionLayout: SectionLayoutState;
   onChangeAgendaMode: (mode: AgendaViewMode) => void;
   onChangeLayout: (section: LayoutSectionKey, next: SectionLayoutState) => void;
@@ -250,6 +250,7 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
   searchQuery,
   defaultZoomLevel = 'full',
   highlightedEntryId = null,
+  carriedScoresByEntryId,
   sectionLayout,
   onChangeAgendaMode,
   onChangeLayout,
@@ -454,6 +455,7 @@ export const DailyAgendaView: React.FC<SharedAgendaProps> = ({
               colorFilter={colorFilter}
               searchQuery={searchQuery}
               highlightedEntryId={highlightedEntryId}
+              carriedScoresByEntryId={carriedScoresByEntryId}
               onSelectEntry={onSelectEntry}
               onTogglePinDay={onTogglePinDay}
               onUpdateDayTitle={onUpdateDayTitle}
@@ -483,6 +485,7 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
   colorFilter,
   searchQuery,
   defaultZoomLevel = 'full',
+  carriedScoresByEntryId,
   sectionLayout,
   onChangeAgendaMode,
   onChangeLayout,
@@ -766,18 +769,59 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
                               )}
                             </>
                           ) : (
-                            /* 'sensations' zoom: ONLY the 6 sensation scores */
+                            /* 'sensations' zoom: ONLY the 6 sensation scores (carried-forward if unselected) */
                             (() => {
-                              const sixScores = getFullSixSensationScores(entry);
+                              const carriedScores =
+                                carriedScoresByEntryId?.get(entry.id) ?? entry.dimensionScores;
                               return (
                                 <div className="mt-2 grid grid-cols-2 gap-1">
                                   {SENSATION_DIMENSIONS.map((dim) => {
-                                    const val = sixScores[dim.key];
-                                    const vis = getSensationScoreVisual(val);
+                                    const explicitVal = entry.dimensionScores?.[dim.key];
+                                    const hasExplicit =
+                                      typeof explicitVal === 'number' && Number.isFinite(explicitVal);
+                                    const effectiveVal = hasExplicit
+                                      ? explicitVal
+                                      : carriedScores?.[dim.key];
+                                    const hasVal =
+                                      typeof effectiveVal === 'number' && Number.isFinite(effectiveVal);
+
+                                    if (!hasVal) {
+                                      return (
+                                        <div
+                                          key={dim.key}
+                                          title={`${dim.label}: non selezionata`}
+                                          className="flex items-center justify-between gap-1 rounded-md border border-dashed border-[var(--app-border)] bg-[var(--app-card-alt)] px-1.5 py-1 opacity-70"
+                                        >
+                                          <span className="inline-flex items-center gap-1 min-w-0">
+                                            <span
+                                              className="h-2 w-2 rounded-full shrink-0 border border-black/10 bg-[var(--app-border-soft)]"
+                                              aria-hidden="true"
+                                            />
+                                            <span className="text-[10px] font-medium text-[var(--app-text-muted)] truncate">
+                                              {dim.shortLabel}
+                                            </span>
+                                          </span>
+                                          <span className="font-mono text-[10px] font-semibold text-[var(--app-text-subtle)] shrink-0">
+                                            —
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+
+                                    const vis = getSensationScoreVisual(effectiveVal);
                                     return (
                                       <div
                                         key={dim.key}
-                                        className={`flex items-center justify-between gap-1 rounded-md border px-1.5 py-1 ${vis.badgeBgClass} ${vis.badgeBorderClass}`}
+                                        title={
+                                          hasExplicit
+                                            ? `${dim.label}: ${formatSensationScore(effectiveVal)}`
+                                            : `${dim.label}: ${formatSensationScore(effectiveVal)} (invariata dalla nota precedente)`
+                                        }
+                                        className={`flex items-center justify-between gap-1 rounded-md border px-1.5 py-1 ${
+                                          vis.badgeBgClass
+                                        } ${vis.badgeBorderClass} ${
+                                          hasExplicit ? '' : 'border-dashed opacity-75'
+                                        }`}
                                       >
                                         <span className="inline-flex items-center gap-1 min-w-0">
                                           <span
@@ -793,7 +837,7 @@ export const WeeklyAgendaView: React.FC<SharedAgendaProps> = ({
                                           className="font-mono text-[10px] font-bold tabular-nums shrink-0"
                                           style={{ color: vis.textColor }}
                                         >
-                                          {formatSensationScore(val)}
+                                          {formatSensationScore(effectiveVal)}
                                         </span>
                                       </div>
                                     );
@@ -834,6 +878,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
   searchQuery,
   defaultZoomLevel = 'full',
   highlightedEntryId = null,
+  carriedScoresByEntryId,
   sectionLayout,
   onChangeAgendaMode,
   onChangeLayout,
@@ -1068,6 +1113,7 @@ export const MonthlyAgendaView: React.FC<SharedAgendaProps> = ({
               colorFilter={colorFilter}
               searchQuery={searchQuery}
               highlightedEntryId={highlightedEntryId}
+              carriedScoresByEntryId={carriedScoresByEntryId}
               onSelectEntry={onSelectEntry}
               onTogglePinDay={onTogglePinDay}
               onUpdateDayTitle={onUpdateDayTitle}

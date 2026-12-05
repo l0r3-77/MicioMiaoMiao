@@ -5,6 +5,7 @@ import type {
   NoteEntry,
   SensationDimensionKey,
 } from '../types/note';
+import { compareExtendedDayTimes } from './dateUtils';
 import { NEGATIVE_SPLIT_GRADIENT, NOTE_COLORS } from './noteColors';
 import {
   applyLearnedSensationCalibration,
@@ -693,6 +694,85 @@ export function getFullSixSensationScores(
   };
 }
 
+export function computeCarriedSensationScoresMap(
+  notes: DailyNote[]
+): Map<string, EntryDimensionScores> {
+  const flat: Array<{ date: string; entry: NoteEntry }> = [];
+  for (const dn of notes) {
+    for (const entry of dn.entries) {
+      flat.push({ date: dn.date, entry });
+    }
+  }
+  flat.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      compareExtendedDayTimes(a.entry.time, b.entry.time) ||
+      (a.entry.createdAt || '').localeCompare(b.entry.createdAt || '')
+  );
+
+  const lastKnown: EntryDimensionScores = {};
+  const result = new Map<string, EntryDimensionScores>();
+
+  for (const item of flat) {
+    const effective: EntryDimensionScores = { ...lastKnown };
+    const explicit = item.entry.dimensionScores;
+    if (explicit && typeof explicit === 'object') {
+      for (const k of SENSATION_DIMENSION_KEYS) {
+        const val = explicit[k];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          const rounded = roundSensationScore(val);
+          effective[k] = rounded;
+          lastKnown[k] = rounded;
+        }
+      }
+    }
+    result.set(item.entry.id, effective);
+  }
+
+  return result;
+}
+
+export function getPreviousSensationScoresBefore(
+  notes: DailyNote[],
+  targetDate: string,
+  targetTime: string,
+  excludeEntryId?: string
+): EntryDimensionScores {
+  const flat: Array<{ date: string; entry: NoteEntry }> = [];
+  for (const dn of notes) {
+    for (const entry of dn.entries) {
+      if (excludeEntryId && entry.id === excludeEntryId) continue;
+      flat.push({ date: dn.date, entry });
+    }
+  }
+  flat.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      compareExtendedDayTimes(a.entry.time, b.entry.time) ||
+      (a.entry.createdAt || '').localeCompare(b.entry.createdAt || '')
+  );
+
+  const lastKnown: EntryDimensionScores = {};
+  for (const item of flat) {
+    const cmpDate = item.date.localeCompare(targetDate);
+    if (cmpDate > 0) break;
+    if (cmpDate === 0 && compareExtendedDayTimes(item.entry.time, targetTime) > 0) {
+      break;
+    }
+    const explicit = item.entry.dimensionScores;
+    if (explicit && typeof explicit === 'object') {
+      for (const k of SENSATION_DIMENSION_KEYS) {
+        const val = explicit[k];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          lastKnown[k] = roundSensationScore(val);
+        }
+      }
+    }
+  }
+
+  return lastKnown;
+}
+
 export function backfillDailyNotesSensationScores(
   notes: DailyNote[]
 ): { notes: DailyNote[]; changed: boolean } {
@@ -700,19 +780,16 @@ export function backfillDailyNotesSensationScores(
   const nextNotes = notes.map((dn) => {
     let dayChanged = false;
     const nextEntries = dn.entries.map((entry) => {
-      const existing = entry.dimensionScores;
-      const fullScores = getFullSixSensationScores(entry, { skipLearning: true });
-      const needsFill =
-        !existing ||
-        SENSATION_DIMENSION_KEYS.some(
-          (k) =>
-            typeof existing[k] !== 'number' ||
-            !Number.isFinite(existing[k]) ||
-            Math.abs(roundSensationScore(existing[k]!) - fullScores[k]) >= 0.05
-        );
-      if (!needsFill) {
+      // Respect any entry intentionally saved with partial/unselected sensations
+      if (entry.preserveUnselectedDimensions) {
         return entry;
       }
+      const existing = entry.dimensionScores;
+      // If user already has partial/selected scores on disk, don't force-fill unselected dimensions
+      if (existing && Object.keys(existing).length > 0) {
+        return entry;
+      }
+      const fullScores = getFullSixSensationScores(entry, { skipLearning: true });
       dayChanged = true;
       changed = true;
       return {
@@ -736,17 +813,19 @@ export function seedLearningFromDailyNotes(notes: DailyNote[]): void {
         { ...entry, dimensionScores: undefined },
         { skipLearning: true }
       );
-      const fullCurrent = getFullSixSensationScores(entry, { skipLearning: true });
+      const explicitScores = sanitizeDimensionScores(entry.dimensionScores);
+      if (!explicitScores) continue;
+
       const hasCustomization = SENSATION_DIMENSION_KEYS.some(
         (k) =>
-          typeof entry.dimensionScores?.[k] === 'number' &&
-          Math.abs(fullCurrent[k] - baseline[k]) >= 0.1
+          typeof explicitScores[k] === 'number' &&
+          Math.abs(explicitScores[k]! - baseline[k]) >= 0.1
       );
       if (hasCustomization) {
         recordUserSensationLearning({
           entryId: entry.id,
           text: cleanText,
-          scores: fullCurrent,
+          scores: explicitScores,
           predictedBefore: baseline,
           color: entry.color,
         });

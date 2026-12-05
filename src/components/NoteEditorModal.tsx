@@ -45,6 +45,7 @@ import { SensationScoreSelector } from './SensationScoreSelector';
 interface NoteEditorModalProps {
   dailyNote: DailyNote;
   entry: NoteEntry;
+  previousScores?: EntryDimensionScores;
   autoExtractReminders?: boolean;
   onClose: () => void;
   onSaveEntry: (originalDate: string, targetDate: string, updatedEntry: NoteEntry) => void;
@@ -55,6 +56,7 @@ interface NoteEditorModalProps {
 export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
   dailyNote,
   entry,
+  previousScores,
   autoExtractReminders = true,
   onClose,
   onSaveEntry,
@@ -75,11 +77,10 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       : []
   );
   const [dimensionScores, setDimensionScores] = useState<EntryDimensionScores>(
-    () => getFullSixSensationScores(entry)
+    () => sanitizeDimensionScores(entry.dimensionScores) ?? {}
   );
   const predictedScoresRef = React.useRef<EntryDimensionScores>(
-    sanitizeDimensionScores(entry.dimensionScores) ??
-      getFullSixSensationScores({ ...entry, dimensionScores: undefined })
+    sanitizeDimensionScores(entry.dimensionScores) ?? {}
   );
   const userEditedScoresRef = React.useRef(false);
   const [reminders, setReminders] = useState<string[]>(() =>
@@ -159,7 +160,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     const safeTranscript = (transcript || '').trim();
     if (!safeTranscript) {
       if (audioBlob && !audioDeleted) {
-        await handleTranscribeSavedAudio();
+        await handleTranscribeSavedAudio({ applyAiColorAndScores: alsoUpdateColor });
       }
       return;
     }
@@ -338,7 +339,9 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     }
   };
 
-  const handleTranscribeSavedAudio = async () => {
+  const handleTranscribeSavedAudio = async (options?: {
+    applyAiColorAndScores?: boolean;
+  }) => {
     if (!audioBlob) return;
     setIsTranscribing(true);
     setAiError(null);
@@ -380,34 +383,37 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
           : transcript;
       setTranscript(nextTranscript);
 
-      const nextBullets =
-        Array.isArray(data.bullets) && data.bullets.length > 0
-          ? data.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
-          : bullets;
-      setBullets(nextBullets);
+      if (options?.applyAiColorAndScores) {
+        const nextBullets =
+          Array.isArray(data.bullets) && data.bullets.length > 0
+            ? data.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
+            : bullets;
+        setBullets(nextBullets);
 
-      let nextColor: NoteColor;
-      if (
-        typeof data.suggestedColor === 'string' &&
-        VALID_NOTE_COLORS.includes(data.suggestedColor as NoteColor)
-      ) {
-        nextColor = data.suggestedColor as NoteColor;
-      } else {
-        nextColor = inferNoteColorFromText(nextTranscript, nextBullets);
+        let nextColor: NoteColor;
+        if (
+          typeof data.suggestedColor === 'string' &&
+          VALID_NOTE_COLORS.includes(data.suggestedColor as NoteColor)
+        ) {
+          nextColor = data.suggestedColor as NoteColor;
+        } else {
+          nextColor = inferNoteColorFromText(nextTranscript, nextBullets);
+        }
+        setColor(nextColor);
+
+        const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
+        const mergedScores = getFullSixSensationScores({
+          ...entry,
+          color: nextColor,
+          transcript: nextTranscript,
+          bullets: nextBullets,
+          dimensionScores: aiDimScores,
+        });
+        setDimensionScores(mergedScores);
+        predictedScoresRef.current = mergedScores;
+        userEditedScoresRef.current = false;
       }
-      setColor(nextColor);
 
-      const aiDimScores = sanitizeDimensionScores(data.dimensionScores) ?? {};
-      const mergedScores = getFullSixSensationScores({
-        ...entry,
-        color: nextColor,
-        transcript: nextTranscript,
-        bullets: nextBullets,
-        dimensionScores: aiDimScores,
-      });
-      setDimensionScores(mergedScores);
-      predictedScoresRef.current = mergedScores;
-      userEditedScoresRef.current = false;
       if (autoExtractReminders) {
         setReminders(mergeReminders(data.reminders, nextTranscript));
       }
@@ -424,39 +430,26 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
     }
   };
 
-  const fallbackComputedScores = getFullSixSensationScores({
-    ...entry,
-    color,
-    transcript,
-    bullets,
-    dimensionScores: undefined,
-  });
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const safeTranscript = (transcript || '').trim();
     const cleanedBullets = bullets.map((b) => (b || '').trim()).filter(Boolean);
     const cleanedReminders = reminders.map((r) => (r || '').trim()).filter(Boolean);
     const cleanedDimensionScores = sanitizeDimensionScores(dimensionScores);
-    const finalSixScores = getFullSixSensationScores({
-      ...entry,
-      time: time || entry.time,
-      color,
-      transcript: safeTranscript,
-      bullets: cleanedBullets,
-      dimensionScores: cleanedDimensionScores,
-    });
 
-    if (safeTranscript) {
+    if (safeTranscript && cleanedDimensionScores) {
       const pred = predictedScoresRef.current;
       const changedFromPredicted = SENSATION_DIMENSION_KEYS.some(
-        (k) => typeof pred[k] === 'number' && Math.abs(finalSixScores[k] - pred[k]!) >= 0.1
+        (k) =>
+          typeof cleanedDimensionScores[k] === 'number' &&
+          typeof pred[k] === 'number' &&
+          Math.abs(cleanedDimensionScores[k]! - pred[k]!) >= 0.1
       );
       if (userEditedScoresRef.current || changedFromPredicted) {
         recordUserSensationLearning({
           entryId: entry.id,
           text: safeTranscript,
-          scores: finalSixScores,
+          scores: cleanedDimensionScores,
           predictedBefore: Object.keys(pred).length > 0 ? pred : undefined,
           color,
           forceRecord: userEditedScoresRef.current,
@@ -470,7 +463,8 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
       color,
       transcript: safeTranscript,
       bullets: cleanedBullets,
-      dimensionScores: finalSixScores,
+      dimensionScores: cleanedDimensionScores,
+      preserveUnselectedDimensions: true,
       reminders: cleanedReminders,
       ...(entry.audioMetadata
         ? {
@@ -650,7 +644,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
             <div className="mt-3.5 pt-3.5 border-t border-[var(--app-divider)]">
               <SensationScoreSelector
                 scores={dimensionScores}
-                fallbackScores={fallbackComputedScores}
+                previousScores={previousScores}
                 allowAutoReset
                 disabled={isSynthesizing || isTranscribing}
                 onChange={(nextScores) => {
@@ -831,7 +825,7 @@ export const NoteEditorModal: React.FC<NoteEditorModalProps> = ({
                     <button
                       type="button"
                       disabled={isTranscribing}
-                      onClick={handleTranscribeSavedAudio}
+                      onClick={() => void handleTranscribeSavedAudio()}
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--app-border-soft)] bg-[var(--app-card)] px-2.5 py-1 text-xs font-medium text-[var(--app-text-muted)] hover:bg-[var(--app-card-alt)] disabled:opacity-50 transition-colors"
                     >
                       {isTranscribing ? (

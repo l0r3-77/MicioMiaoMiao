@@ -11,6 +11,7 @@ import {
 
 interface SensationScoreSelectorProps {
   scores: EntryDimensionScores;
+  previousScores?: EntryDimensionScores;
   fallbackScores?: EntryDimensionScores;
   allowAutoReset?: boolean;
   disabled?: boolean;
@@ -88,8 +89,9 @@ function clientXToScore(clientX: number, barLeftPx: number, barWidthPx: number):
 
 export const SensationScoreSelector: React.FC<SensationScoreSelectorProps> = ({
   scores,
+  previousScores,
   fallbackScores,
-  allowAutoReset = false,
+  allowAutoReset = true,
   disabled = false,
   compact = false,
   onChange,
@@ -223,13 +225,14 @@ export const SensationScoreSelector: React.FC<SensationScoreSelectorProps> = ({
           </button>
         ) : (
           <span className="text-[10.5px] text-[var(--app-text-subtle)]">
-            Tieni premuto e scorri per valori esatti o intermedi
+            Seleziona solo ciò che vuoi tracciare (le altre restano invariate)
           </span>
         )}
       </div>
       {onRecalculateSensationsAi && (
         <p className="text-[10px] text-[var(--app-text-subtle)]">
-          Tieni premuto e scorri per valori esatti o intermedi{!canRecalculateSensationsAi ? ' · Senza testo modificabili a mano' : ''}
+          Seleziona solo quelle da tracciare (le non selezionate restano invariate)
+          {!canRecalculateSensationsAi ? ' · Modificabili a mano' : ''}
         </p>
       )}
 
@@ -237,25 +240,35 @@ export const SensationScoreSelector: React.FC<SensationScoreSelectorProps> = ({
         {SENSATION_DIMENSIONS.map((dim) => {
           const explicit = scores[dim.key];
           const hasExplicit = typeof explicit === 'number' && Number.isFinite(explicit);
+          const prevVal = previousScores?.[dim.key];
+          const hasPrev = typeof prevVal === 'number' && Number.isFinite(prevVal);
           const fallbackVal = fallbackScores?.[dim.key];
           const hasFallback = typeof fallbackVal === 'number' && Number.isFinite(fallbackVal);
           const effectiveVal = hasExplicit
             ? roundSensationScore(explicit)
-            : hasFallback
-              ? roundSensationScore(fallbackVal)
-              : 0;
+            : hasPrev
+              ? roundSensationScore(prevVal)
+              : hasFallback
+                ? roundSensationScore(fallbackVal)
+                : 0;
 
-          const showAutoTag = allowAutoReset && !hasExplicit;
+          const isUnselected = !hasExplicit;
           const visual = getSensationScoreVisual(effectiveVal);
           const isOpenHere = activeBar?.dimKey === dim.key;
           const shownScore = isOpenHere ? activeBar.previewScore : effectiveVal;
           const shownVisual = isOpenHere ? getSensationScoreVisual(shownScore) : visual;
 
+          const tileTitle = isUnselected
+            ? hasPrev
+              ? `${dim.label}: non selezionata (resta invariata da prec.: ${formatSensationScore(prevVal)}). Tocca per impostare.`
+              : `${dim.label}: non selezionata (${dim.scaleHint}). Tocca per impostare.`
+            : `${dim.label}: ${dim.scaleHint}`;
+
           return (
             <div
               key={dim.key}
               className="relative flex flex-col rounded-xl border border-[var(--app-border-soft)] bg-[var(--app-card-alt)] p-1.5"
-              title={`${dim.label}: ${dim.scaleHint}`}
+              title={tileTitle}
             >
               <div className="flex items-center justify-between gap-1 px-0.5 mb-1">
                 <span className="text-[10.5px] font-semibold text-[var(--app-text-muted)] truncate">
@@ -265,8 +278,8 @@ export const SensationScoreSelector: React.FC<SensationScoreSelectorProps> = ({
                   <button
                     type="button"
                     onClick={() => resetDimensionToAuto(dim.key)}
-                    aria-label={`Ripristina ${dim.label} ad automatico`}
-                    title="Torna ad Auto AI"
+                    aria-label={`Lascia ${dim.label} non selezionata`}
+                    title="Lascia non selezionata (invariata dalla volta precedente)"
                     className="h-3.5 w-3.5 inline-flex items-center justify-center rounded text-[var(--app-text-subtle)] hover:text-[var(--app-text)]"
                   >
                     <X className="h-2.5 w-2.5" aria-hidden="true" />
@@ -282,28 +295,43 @@ export const SensationScoreSelector: React.FC<SensationScoreSelectorProps> = ({
                   openBarForButton(dim.key, effectiveVal, e.currentTarget, e.clientX, e.clientY);
                 }}
                 aria-label={`Imposta punteggio ${dim.label}: ${
-                  showAutoTag ? 'Automatico' : formatSensationScore(shownScore)
+                  isUnselected
+                    ? hasPrev
+                      ? `Non selezionata, invariata (${formatSensationScore(prevVal)})`
+                      : 'Non selezionata'
+                    : formatSensationScore(shownScore)
                 }`}
                 className={`touch-none select-none min-h-[32px] w-full flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition-all disabled:opacity-50 ${
                   isOpenHere
                     ? 'border-[var(--app-accent)] bg-[var(--app-card)] ring-2 ring-[var(--app-accent)]/40'
-                    : showAutoTag
-                      ? 'border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:border-[var(--app-accent-soft-border)]'
+                    : isUnselected
+                      ? 'border-dashed border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-text-muted)] hover:border-[var(--app-accent-soft-border)]'
                       : `${shownVisual.badgeBgClass} ${shownVisual.badgeBorderClass} hover:brightness-95`
                 }`}
               >
                 <span
-                  className="h-2.5 w-2.5 rounded-full border border-black/20 shrink-0"
+                  className={`h-2.5 w-2.5 rounded-full border border-black/20 shrink-0 ${
+                    isUnselected && !isOpenHere && hasPrev ? 'opacity-50' : ''
+                  }`}
                   style={{
-                    background: showAutoTag ? 'var(--app-border-soft)' : shownVisual.background,
+                    background:
+                      isUnselected && !isOpenHere && !hasPrev
+                        ? 'var(--app-border-soft)'
+                        : shownVisual.background,
                   }}
                   aria-hidden="true"
                 />
                 <span
-                  className="font-mono text-[11px] font-bold tabular-nums"
-                  style={showAutoTag ? undefined : { color: shownVisual.textColor }}
+                  className={`font-mono text-[10.5px] font-bold tabular-nums truncate ${
+                    isUnselected && !isOpenHere ? 'text-[var(--app-text-subtle)] font-medium' : ''
+                  }`}
+                  style={isUnselected && !isOpenHere ? undefined : { color: shownVisual.textColor }}
                 >
-                  {showAutoTag && !isOpenHere ? 'Auto' : formatSensationScore(shownScore)}
+                  {isUnselected && !isOpenHere
+                    ? hasPrev
+                      ? `inv. ${formatSensationScore(prevVal)}`
+                      : 'Non sel.'
+                    : formatSensationScore(shownScore)}
                 </span>
               </button>
             </div>

@@ -89,6 +89,8 @@ import { publishQuotaSnapshot } from './utils/quotaTracker';
 import { extractRemindersLocally } from './utils/reminderExtractor';
 import {
   backfillDailyNotesSensationScores,
+  computeCarriedSensationScoresMap,
+  getPreviousSensationScoresBefore,
   sanitizeDimensionScores,
   seedLearningFromDailyNotes,
 } from './utils/sensationDimensions';
@@ -165,6 +167,7 @@ function sanitizeEntry(raw: Record<string, unknown>, fallbackNow: string): NoteE
       ? raw.bullets.map((b) => String(b ?? '').trim()).filter(Boolean)
       : [],
     ...(dimensionScores ? { dimensionScores } : {}),
+    ...(raw.preserveUnselectedDimensions ? { preserveUnselectedDimensions: true } : {}),
     ...(Array.isArray(raw.reminders)
       ? {
           reminders: raw.reminders.map((r) => String(r ?? '').trim()).filter(Boolean),
@@ -595,6 +598,11 @@ export default function App() {
       .filter((dn) => dn.pinned)
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [filteredDailyNotes]);
+
+  const carriedScoresByEntryId = useMemo(
+    () => computeCarriedSensationScoresMap(dailyNotes),
+    [dailyNotes]
+  );
 
   const handleEntryCreated = (targetDate: string, entry: NoteEntry) => {
     const nowIso = new Date().toISOString();
@@ -1297,6 +1305,7 @@ export default function App() {
       render: () => (
         <VoiceRecorderPanel
           selectedDate={selectedDate}
+          dailyNotes={dailyNotes}
           autoExtractReminders={settings.autoExtractReminders}
           onEntryCreated={handleEntryCreated}
         />
@@ -1416,6 +1425,7 @@ export default function App() {
                   key={`sidebar-pin-${dayNote.id}`}
                   dailyNote={dayNote}
                   compact
+                  carriedScoresByEntryId={carriedScoresByEntryId}
                   colorFilter={colorFilter}
                   searchQuery={searchQuery}
                   onSelectEntry={handleSelectEntry}
@@ -1507,6 +1517,7 @@ export default function App() {
               <DailyNoteCard
                 key={dayNote.id}
                 dailyNote={dayNote}
+                carriedScoresByEntryId={carriedScoresByEntryId}
                 colorFilter={colorFilter}
                 searchQuery={searchQuery}
                 onSelectEntry={handleSelectEntry}
@@ -1925,6 +1936,7 @@ export default function App() {
             ) : agendaMode === 'day' ? (
               <DailyAgendaView
                 dailyNotes={filteredDailyNotes}
+                carriedScoresByEntryId={carriedScoresByEntryId}
                 selectedDate={selectedDate}
                 agendaMode={agendaMode}
                 colorFilter={colorFilter}
@@ -1946,6 +1958,7 @@ export default function App() {
             ) : agendaMode === 'week' ? (
               <WeeklyAgendaView
                 dailyNotes={filteredDailyNotes}
+                carriedScoresByEntryId={carriedScoresByEntryId}
                 selectedDate={selectedDate}
                 agendaMode={agendaMode}
                 colorFilter={colorFilter}
@@ -1967,6 +1980,7 @@ export default function App() {
             ) : (
               <MonthlyAgendaView
                 dailyNotes={filteredDailyNotes}
+                carriedScoresByEntryId={carriedScoresByEntryId}
                 selectedDate={selectedDate}
                 agendaMode={agendaMode}
                 colorFilter={colorFilter}
@@ -2215,6 +2229,12 @@ export default function App() {
         <NoteEditorModal
           dailyNote={editingTarget.dailyNote}
           entry={editingTarget.entry}
+          previousScores={getPreviousSensationScoresBefore(
+            dailyNotes,
+            editingTarget.dailyNote.date,
+            editingTarget.entry.time,
+            editingTarget.entry.id
+          )}
           autoExtractReminders={settings.autoExtractReminders}
           onClose={() => setEditingTarget(null)}
           onSaveEntry={handleSaveEntry}

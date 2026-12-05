@@ -45,8 +45,8 @@ import {
 } from '../utils/noteColors';
 import {
   SENSATION_DIMENSIONS,
+  computeCarriedSensationScoresMap,
   describeDimensionState,
-  getFullSixSensationScores,
   type EntryDimensionScores,
   type SensationDimensionKey,
 } from '../utils/sensationDimensions';
@@ -793,14 +793,22 @@ export const StatsAndChartsView: React.FC<StatsAndChartsViewProps> = ({
     return usedColorStats[0] || null;
   }, [usedColorStats]);
 
-  // Analyze all non-date-filtered entries across all 6 sensation dimensions (ensuring every saved/backfilled score reaches stats)
+  const carriedAllMap = useMemo(
+    () => computeCarriedSensationScoresMap(dailyNotes),
+    [dailyNotes]
+  );
+
+  // Use chronological carried-forward sensation scores so unselected dimensions remain invariant from previous entry
   const dimensionScoresByEntryId = useMemo(() => {
     const map = new Map<string, EntryDimensionScores>();
     for (const item of nonDateFilteredEntries) {
-      map.set(item.entry.id, getFullSixSensationScores(item.entry));
+      map.set(
+        item.entry.id,
+        carriedAllMap.get(item.entry.id) ?? item.entry.dimensionScores ?? {}
+      );
     }
     return map;
-  }, [nonDateFilteredEntries]);
+  }, [nonDateFilteredEntries, carriedAllMap]);
 
   // Time-of-day stats weighted by within-day duration & frequency, integrating 6-dimension analysis
   const dayPeriodStats = useMemo(() => {
